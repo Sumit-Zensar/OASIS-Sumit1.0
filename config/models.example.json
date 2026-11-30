@@ -1,0 +1,27 @@
+[
+  {
+    "name": "copilot-gpt-4.1",
+    "model": "github_copilot/gpt-4.1",
+    "capabilities": [
+      "story_analysis",
+      "test_design",
+      "code_generation",
+      "code_update"
+    ],
+    "priority": 100,
+    "default": true
+  },
+  {
+    "name": "ollama-local",
+    "model": "ollama_chat/qwen:latest",
+    "capabilities": [
+      "story_analysis",
+      "test_design",
+      "code_generation",
+      "code_update"
+    ],
+    "priority": 10,
+    "default": false,
+    "context_window_tokens": 4096
+  }
+]

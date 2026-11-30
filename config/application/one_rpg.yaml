@@ -1,0 +1,551 @@
+schema_version: 1
+application:
+  id: one-rpg
+  name: One RPG
+  description: >-
+    Application under test with separately identified user-provided product
+    requirements and behavior evidenced by the RPGAutomation Playwright and
+    Cucumber framework. User-provided details are not proof of framework coverage.
+  base_url_env: BASE_URL
+  portal_profile_url_env: TSC_PORTAL_PROFILE_URL
+framework:
+  id: RPGAutomation
+  root_path: 'C:\Users\rs75516\RPGAutomation'
+  language: TypeScript
+  test_runner:
+    - Playwright
+    - Cucumber
+  source_roots:
+    - features
+    - src/pages
+    - src/steps
+    - src/support
+  excluded_paths:
+    - .env
+    - playwright/.auth
+    - node_modules
+    - reports
+    - package-lock.json
+entities:
+  - id: app:one-rpg
+    type: application
+    name: One RPG site
+    description: Browser entry point configured through BASE_URL.
+    access_requirement:
+      description: All users have access to One RPG; no specific user role is needed.
+      provenance: user-provided
+  - id: page:one-rpg-home
+    type: application_page
+    name: One RPG Home page
+    description: Starting page for all application-under-test navigation flows.
+    home_page_validation:
+      status: screenshot_title_captured_dom_locator_pending
+      page_title_assertion:
+        assertion: exact_visible_text
+        target: visible_page_heading
+        expected_text: RPG Social
+        provenance: user-provided screenshot
+        dom_role: not_confirmed
+        browser_document_title: not_inspected
+      screenshot_context: >-
+        The supplied capture shows the RPG Social page at the OneRPG
+        SharePoint SitePages/RPG-Social.aspx route.
+      existing_framework_assertions: >-
+        The existing site smoke flow checks the configured URL and that the page
+        body is visible. OneRpgPage waits for DOMContentLoaded and a visible body.
+  - id: app:tsc-portal
+    type: application
+    name: TSC Portal
+    description: Portal opened from One RPG in a new browser tab.
+  - id: page:tsc-portal-home
+    type: application_page
+    name: TSC Portal Home page
+    description: Home page displayed after opening TSC Portal from One RPG.
+    home_page_validation:
+      status: screenshot_title_captured_dom_locator_pending
+      page_title_assertion:
+        assertion: exact_visible_text
+        target: visible_page_heading
+        expected_text: User Profile
+        provenance: user-provided screenshot
+        dom_role: not_confirmed
+        browser_document_title: not_inspected
+      screenshot_context: >-
+        The supplied capture shows a User Profile page at the TSC Portal
+        RBAUserProfile/Index route; confirm this is the intended landing page.
+  - id: app:eforms
+    type: application
+    name: eForms
+    description: >-
+      eForms is a module inside One RPG, not a separately addressed application.
+      Use the One RPG base URL configured through BASE_URL and navigate through
+      My Applications. This is user-provided product context, not verified
+      framework coverage.
+  - id: page:eforms-home
+    type: application_page
+    name: eForms Home page
+    description: Home page displayed after selecting eForms from One RPG.
+    home_page_validation:
+      status: screenshot_title_captured_dom_locator_pending
+      page_title_assertion:
+        assertion: exact_visible_text
+        target: visible_page_heading
+        expected_text: My Actions
+        provenance: user-provided screenshot
+        dom_role: not_confirmed
+        browser_document_title: not_inspected
+      known_user_requirement: The Zensar eForm image should be visible at the top after the page loads.
+  - id: app:percipio
+    type: application
+    name: Percipio
+    description: >-
+      Portal opened from One RPG through My Applications, as represented in
+      the indexed RPGAutomation framework.
+  - id: app:zenpolicies
+    type: application
+    name: ZenPolicies
+    description: >-
+      Application option named in user-provided story ZS003. Its requested
+      navigation is not verified framework coverage.
+  - id: page:percipio-home
+    type: application_page
+    name: Percipio Home page
+    description: Home page referred to in user-provided story ZS0002.
+    home_page_validation:
+      status: screenshot_title_captured_dom_locator_pending
+      page_title_assertion:
+        assertion: exact_visible_text
+        target: visible_page_heading
+        expected_text: What would you like to learn today?
+        provenance: user-provided screenshot
+        dom_role: not_confirmed
+        browser_document_title: not_inspected
+  - id: page:percipio-library
+    type: application_page
+    name: Percipio Library page
+    description: View opened by selecting the Library tab or link on Percipio Home.
+    page_validation:
+      status: screenshot_title_captured_dom_locator_pending
+      page_title_assertion:
+        assertion: exact_visible_text
+        target: visible_page_heading
+        expected_text: Library
+        provenance: user-provided screenshot
+        dom_role: not_confirmed
+        browser_document_title: not_inspected
+  - id: ui:percipio-library-tab
+    type: application_control
+    name: Percipio Library tab
+    description: >-
+      The newly added Library tab named in user-provided story ZS0002. The
+      current framework inventory does not verify its presence or behavior.
+  - id: flow:site-smoke
+    type: test_flow
+    name: One RPG site availability
+    description: >-
+      The indexed smoke scenario opens the application at BASE_URL, verifies the
+      URL, and verifies the page body is visible. OneRpgPage waits for
+      DOMContentLoaded and a visible body. The supplied screenshot adds an
+      exact visible-title assertion for RPG Social.
+    source_file: features/smoke.feature
+    framework_start_state:
+      source: src/pages/OneRpgPage.ts
+      behavior: >-
+        Navigate to BASE_URL with waitUntil=domcontentloaded, wait for
+        DOMContentLoaded, and wait for the body to be visible.
+      limitation: >-
+        A dedicated One RPG home-ready indicator has not been established.
+    home_page_validation:
+      status: framework_assertion_plus_screenshot_title
+      existing_framework_assertions: Verify configured URL and page body visibility.
+      title_assertion:
+        target: visible_page_heading
+        page: page:one-rpg-home
+        expected_visible_text: RPG Social
+        match: exact
+        dom_role: not_confirmed
+      browser_document_title_status: not_inspected
+    provenance: indexed_framework
+  - id: flow:percipio-framework-home
+    type: test_flow
+    name: Indexed Percipio Home page automation
+    description: >-
+      The indexed scenario starts by opening One RPG and confirming its
+      configured URL, opens My Applications, and selects Percipio. It clicks
+      the Percipio login button if present, checks the learning search prompt,
+      waits ten seconds, and checks that the home page remains loaded.
+    source_file: features/percipio.feature
+    framework_start_state:
+      source: src/pages/OneRpgPage.ts
+      behavior: >-
+        Starts at BASE_URL; OneRpgPage waits for DOMContentLoaded and a visible
+        body, and the feature confirms the configured URL.
+      limitation: >-
+        The user-requested fully-loaded condition has no separate readiness
+        marker before opening My Applications.
+    navigation_steps:
+      - Open the application at BASE_URL.
+      - Confirm the browser is on the configured application URL.
+      - Open the My Applications dropdown.
+      - Select Percipio.
+      - Click the Percipio login button if it appears.
+    home_page_validation:
+      status: existing_framework_assertion_plus_screenshot_title
+      existing_framework_assertions:
+        - The Percipio learning search prompt is visible.
+        - The Percipio Home page remains loaded after a ten-second wait.
+      title_assertion:
+        target: visible_page_heading
+        page: page:percipio-home
+        expected_visible_text: What would you like to learn today?
+        match: exact
+        dom_role: not_confirmed
+      browser_document_title_status: not_inspected
+    provenance: indexed_framework
+  - id: flow:tsc-portal-profile
+    type: test_flow
+    name: TSC Portal user profile
+    description: >-
+      The indexed scenario opens One RPG, confirms its configured URL, opens
+      My Applications, and selects TSC Portal. The page object opens All
+      Applications only when the TSC Portal link is not visible. The current
+      scenario verifies TSC Portal ZenTSC branding.
+    source_file: features/tsc-portal.feature
+    framework_start_state:
+      source: src/pages/OneRpgPage.ts
+      behavior: >-
+        Starts at BASE_URL; OneRpgPage waits for DOMContentLoaded and a visible
+        body, and the feature confirms the configured URL.
+      limitation: >-
+        The user-requested fully-loaded condition has no separate readiness
+        marker before opening My Applications.
+    navigation_steps:
+      - Open the application at BASE_URL.
+      - Confirm the browser is on the configured application URL.
+      - Open the My Applications dropdown.
+      - Select TSC Portal; open All Applications only if its link is not visible.
+    home_page_validation:
+      status: framework_branding_assertion_plus_screenshot_title
+      existing_framework_assertions:
+        - TSC Portal page shows ZenTSC branding.
+      title_assertion:
+        target: visible_page_heading
+        page: page:tsc-portal-home
+        expected_visible_text: User Profile
+        match: exact
+        dom_role: not_confirmed
+      screenshot_scope_note: >-
+        The supplied screenshot shows User Profile at the RBAUserProfile/Index
+        route, not an unambiguous general portal home page.
+      browser_document_title_status: not_inspected
+    provenance: indexed_framework
+  - id: flow:eforms-navigation
+    type: user_provided_navigation
+    name: User-provided eForms navigation
+    description: >-
+      Launch the One RPG application using BASE_URL and wait until the One RPG
+      page heading RPG Social is visible. Click the My Applications dropdown and select
+      eForms from its list. Wait for the eForms page to load. The eForms module
+      has no separate URL. The known user requirement is that the Zensar eForm
+      image is visible at the top; the test must fail if the page does not load
+      or the image is not visible. No additional user role or access prerequisite
+      is required. The supplied screenshot shows the title My Actions and the
+      Zensar eForms header logo. This is user-provided behavior, not evidence of
+      framework coverage.
+    preconditions:
+      - Launch One RPG using the configured BASE_URL.
+      - Wait for the exact visible One RPG page title RPG Social before interacting.
+    start_page_title_assertion:
+      target: visible_page_heading
+      page: page:one-rpg-home
+      expected_visible_text: RPG Social
+      match: exact
+    navigation_steps:
+      - Click the My Applications dropdown.
+      - Select eForms from the displayed list.
+      - Wait for the exact visible eForms page title My Actions.
+    validation_target: page:eforms-home
+    title_assertion:
+      target: visible_page_heading
+      expected_visible_text: My Actions
+      match: exact
+      dom_role: not_confirmed
+    browser_document_title_status: not_inspected
+    validation_status: screenshot_title_captured_dom_locator_pending
+    framework_coverage: not_found_in_indexed_sources
+    failure_behavior: >-
+      No alternate behavior is expected. If the My Applications dropdown or
+      eForms option is missing or disabled, the requested navigation cannot
+      complete and the acceptance criterion must fail.
+    provenance: user-provided
+    source_story: ZS0001
+  - id: flow:tsc-portal-navigation
+    type: user_provided_navigation
+    name: User-provided TSC Portal navigation
+    description: >-
+      Launch the One RPG application using BASE_URL, wait until the One RPG
+      Home page title RPG Social is visible, then select TSC Portal from the
+      displayed One RPG applications list. This user-provided route is not evidence of
+      framework coverage. The indexed automation conditionally opens All
+      Applications when the TSC Portal link is not visible; preserve this
+      discrepancy for review rather than assuming the routes are equivalent.
+      The screenshot shows the User Profile title after navigation.
+    preconditions:
+      - Launch One RPG using the configured BASE_URL.
+      - Wait for the exact visible One RPG page title RPG Social before interacting.
+    start_page_title_assertion:
+      target: visible_page_heading
+      page: page:one-rpg-home
+      expected_visible_text: RPG Social
+      match: exact
+    navigation_steps:
+      - Select TSC Portal from the displayed One RPG applications list.
+      - Wait for the exact visible TSC Portal page title User Profile.
+    validation_target: page:tsc-portal-home
+    title_assertion:
+      target: visible_page_heading
+      expected_visible_text: User Profile
+      match: exact
+      dom_role: not_confirmed
+    screenshot_scope_note: >-
+      The supplied screenshot shows the User Profile route; confirm this is the
+      intended TSC Portal landing page before treating it as the home page.
+    browser_document_title_status: not_inspected
+    validation_status: screenshot_title_captured_dom_locator_pending
+    framework_route_discrepancy: >-
+      Existing automation may open All Applications when the TSC Portal link
+      is not initially visible; do not silently rewrite that framework behavior.
+    provenance: user-provided
+  - id: flow:percipio-library-navigation
+    type: user_provided_navigation
+    name: User-provided Percipio Library navigation
+    description: >-
+      Launch the One RPG application using BASE_URL and wait until its visible
+      page title RPG Social is present. Click the My Applications dropdown and select
+      Percipio. Wait until the Percipio Home heading is visible, then click
+      the Library tab or link. This user-provided requirement describes
+      requested navigation, not evidence of framework coverage. The screenshots
+      identify the visible titles What would you like to learn today? and Library.
+    preconditions:
+      - Launch One RPG using the configured BASE_URL.
+      - Wait for the exact visible One RPG page title RPG Social before interacting.
+    start_page_title_assertion:
+      target: visible_page_heading
+      page: page:one-rpg-home
+      expected_visible_text: RPG Social
+      match: exact
+    navigation_steps:
+      - Click the My Applications dropdown.
+      - Select Percipio from the displayed list.
+      - Wait for the exact visible Percipio page title What would you like to learn today?
+      - Click the Library tab or link.
+      - Wait for the exact visible Library page title Library.
+    validation_targets:
+      - page:percipio-home
+      - page:percipio-library
+    title_assertions:
+      - page: page:percipio-home
+        target: visible_page_heading
+        expected_visible_text: What would you like to learn today?
+        match: exact
+        dom_role: not_confirmed
+      - page: page:percipio-library
+        target: visible_page_heading
+        expected_visible_text: Library
+        match: exact
+        dom_role: not_confirmed
+    browser_document_title_status: not_inspected
+    validation_status: screenshot_title_captured_dom_locator_pending
+    framework_coverage: not_found_for_library_navigation_in_indexed_sources
+    provenance: user-provided
+    source_story: ZS0002
+  - id: flow:percipio-navigation
+    type: user_provided_navigation
+    name: User-provided Percipio navigation
+    description: >-
+      Launch the One RPG application using BASE_URL and wait until its visible
+      page title RPG Social is present. Click the My Applications dropdown and select
+      Percipio from the displayed list. Wait until the visible Percipio Home
+      heading What would you like to learn today? appears. This
+      user-provided requirement describes requested navigation, not evidence
+      of framework coverage.
+    preconditions:
+      - Launch One RPG using the configured BASE_URL.
+      - Wait for the exact visible One RPG page title RPG Social before interacting.
+    start_page_title_assertion:
+      target: visible_page_heading
+      page: page:one-rpg-home
+      expected_visible_text: RPG Social
+      match: exact
+    navigation_steps:
+      - Click the My Applications dropdown.
+      - Select Percipio from the displayed list.
+      - Wait for the exact visible Percipio page title What would you like to learn today?
+    validation_target: page:percipio-home
+    title_assertion:
+      target: visible_page_heading
+      expected_visible_text: What would you like to learn today?
+      match: exact
+      dom_role: not_confirmed
+    browser_document_title_status: not_inspected
+    validation_status: screenshot_title_captured_dom_locator_pending
+    framework_coverage: covered_by_flow:percipio-framework-home
+    provenance: user-provided
+  - id: flow:zenpolicies-navigation
+    type: user_provided_navigation
+    name: User-provided ZenPolicies navigation
+    description: >-
+      Ordered route: open One RPG in a browser, open My Applications, then
+      select the ZenPolicies option. User-provided requirement, not evidence
+      of framework coverage.
+    provenance: user-provided
+    source_story: ZS003
+  - id: page:one-rpg
+    type: page_object
+    name: OneRpgPage
+    description: Page object for opening One RPG and navigating to the application list.
+    source_file: src/pages/OneRpgPage.ts
+  - id: page:tsc-portal
+    type: page_object
+    name: TscPortalPage
+    description: Page object for opening and checking the TSC Portal user profile.
+    source_file: src/pages/TscPortalPage.ts
+  - id: gap:character-creation
+    type: coverage_gap
+    name: Character creation behavior is not represented in RPGAutomation
+    description: No matching feature, page object, or step definition was found in the indexed framework.
+  - id: gap:adventure-lifecycle
+    type: coverage_gap
+    name: Adventure lifecycle behavior is not represented in RPGAutomation
+    description: No matching feature, page object, or step definition was found in the indexed framework.
+  - id: gap:save-progress
+    type: coverage_gap
+    name: Game progress saving is not represented in RPGAutomation
+    description: No matching feature, page object, or step definition was found in the indexed framework.
+relationships:
+  - source: app:one-rpg
+    target: flow:site-smoke
+    type: verified_by
+  - source: app:one-rpg
+    target: page:one-rpg-home
+    type: opens
+  - source: flow:site-smoke
+    target: page:one-rpg-home
+    type: validates_page
+  - source: flow:site-smoke
+    target: page:one-rpg-home
+    type: starts_from
+  - source: app:one-rpg
+    target: flow:percipio-framework-home
+    type: has_framework_test_flow
+  - source: flow:percipio-framework-home
+    target: page:one-rpg-home
+    type: starts_from
+  - source: flow:percipio-framework-home
+    target: app:percipio
+    type: navigates_to
+  - source: flow:percipio-framework-home
+    target: page:percipio-home
+    type: validates_page
+  - source: flow:site-smoke
+    target: page:one-rpg
+    type: uses_page_object
+  - source: app:one-rpg
+    target: app:tsc-portal
+    type: opens
+  - source: app:tsc-portal
+    target: page:tsc-portal-home
+    type: opens
+  - source: app:one-rpg
+    target: flow:eforms-navigation
+    type: has_user_provided_navigation
+  - source: flow:eforms-navigation
+    target: app:eforms
+    type: navigates_to
+  - source: flow:eforms-navigation
+    target: page:one-rpg-home
+    type: starts_from
+  - source: flow:eforms-navigation
+    target: page:eforms-home
+    type: validates_page
+  - source: app:one-rpg
+    target: flow:tsc-portal-navigation
+    type: has_user_provided_navigation
+  - source: flow:tsc-portal-navigation
+    target: app:tsc-portal
+    type: navigates_to
+  - source: flow:tsc-portal-navigation
+    target: page:one-rpg-home
+    type: starts_from
+  - source: flow:tsc-portal-navigation
+    target: page:tsc-portal-home
+    type: validates_page
+  - source: app:one-rpg
+    target: flow:percipio-library-navigation
+    type: has_user_provided_navigation
+  - source: app:one-rpg
+    target: flow:percipio-navigation
+    type: has_user_provided_navigation
+  - source: flow:percipio-navigation
+    target: app:percipio
+    type: navigates_to
+  - source: flow:percipio-navigation
+    target: page:one-rpg-home
+    type: starts_from
+  - source: flow:percipio-navigation
+    target: page:percipio-home
+    type: validates_page
+  - source: flow:percipio-library-navigation
+    target: app:percipio
+    type: navigates_to
+  - source: flow:percipio-library-navigation
+    target: page:one-rpg-home
+    type: starts_from
+  - source: flow:percipio-library-navigation
+    target: page:percipio-home
+    type: opens
+  - source: flow:percipio-library-navigation
+    target: page:percipio-library
+    type: validates_page
+  - source: app:percipio
+    target: page:percipio-home
+    type: opens
+  - source: page:percipio-home
+    target: page:percipio-library
+    type: navigates_to
+  - source: page:percipio-home
+    target: ui:percipio-library-tab
+    type: contains_user_provided_control
+  - source: flow:percipio-library-navigation
+    target: ui:percipio-library-tab
+    type: opens
+  - source: app:one-rpg
+    target: flow:zenpolicies-navigation
+    type: has_user_provided_navigation
+  - source: flow:zenpolicies-navigation
+    target: app:zenpolicies
+    type: navigates_to
+  - source: app:tsc-portal
+    target: flow:tsc-portal-profile
+    type: verified_by
+  - source: flow:tsc-portal-profile
+    target: page:one-rpg
+    type: uses_page_object
+  - source: flow:tsc-portal-profile
+    target: page:one-rpg-home
+    type: starts_from
+  - source: flow:tsc-portal-profile
+    target: page:tsc-portal
+    type: uses_page_object
+  - source: flow:tsc-portal-profile
+    target: page:tsc-portal-home
+    type: validates_page
+  - source: app:one-rpg
+    target: gap:character-creation
+    type: coverage_gap
+  - source: app:one-rpg
+    target: gap:adventure-lifecycle
+    type: coverage_gap
+  - source: app:one-rpg
+    target: gap:save-progress
+    type: coverage_gap

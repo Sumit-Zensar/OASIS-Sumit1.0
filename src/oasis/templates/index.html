@@ -1,0 +1,507 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#101a22">
+    <title>OASIS | Test Automation Workspace</title>
+    <link rel="icon" type="image/svg+xml" href="{{ url_for('static', path='/oasis.svg') }}">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="{{ url_for('static', path='/app.css') }}?v={{ asset_version }}">
+    <script src="{{ url_for('static', path='/app.js') }}?v={{ asset_version }}" defer></script>
+  </head>
+  <body>
+    <div class="app-shell">
+      <aside class="sidebar">
+        <a class="brand" href="/" aria-label="OASIS home">
+          <span class="brand-symbol">O</span>
+          <span class="brand-copy"><strong>OASIS</strong><small>QA WORKSPACE</small></span>
+        </a>
+
+        <div class="nav-caption">WORKSPACE</div>
+        <nav class="side-nav" aria-label="Main navigation">
+          <button class="nav-item active" type="button" data-view-target="overview" aria-current="page"><span class="nav-icon">◫</span>Overview</button>
+          <button class="nav-item" type="button" data-view-target="jira"><span class="nav-icon">▤</span>Jira</button>
+          <button class="nav-item" type="button" data-view-target="story-teller"><span class="nav-icon">✎</span>Story Teller</button>
+          <button class="nav-item" type="button" data-view-target="run"><span class="nav-icon">◷</span>Run</button>
+          <button class="nav-item" type="button" data-view-target="settings"><span class="nav-icon">⚙</span>Settings</button>
+        </nav>
+
+        <div class="sidebar-bottom">
+          <div class="mcp-health">
+            <span class="health-dot"></span>
+            <span><strong>Local MCPs</strong><small>Ready on demand</small></span>
+          </div>
+          <div class="sidebar-footer">OASIS <span>{{ version }}</span><br>One RPG demo workspace</div>
+        </div>
+      </aside>
+
+      <main class="main-content" id="overview">
+        <header class="topbar">
+          <div class="breadcrumb"><span>Workspace</span><span class="crumb-separator">/</span><strong id="activePageTitle">Overview</strong></div>
+          <div class="topbar-right">
+            <span class="environment-pill"><span class="health-dot"></span>LOCAL ENVIRONMENT</span>
+            <span class="avatar" aria-label="Local user">O</span>
+          </div>
+        </header>
+
+        <section class="hero" data-view="overview">
+          <div class="hero-copy">
+            <div class="eyebrow"><span class="eyebrow-line"></span>AGENTIC TEST AUTOMATION</div>
+            <h1>Make quality<br>part of the <em>story.</em></h1>
+            <p>Turn product stories into test artifacts, keep them in sync, and run your framework — all from one workspace.</p>
+            <button class="hero-link" type="button" data-view-target="jira">Explore Jira stories <span aria-hidden="true">→</span></button>
+          </div>
+          <div class="hero-art" aria-hidden="true">
+            <div class="orbit orbit-one"></div>
+            <div class="orbit orbit-two"></div>
+            <div class="orbit orbit-three"></div>
+            <div class="orbit-core"><span>O</span></div>
+            <span class="orbit-node node-top">JIRA</span>
+            <span class="orbit-node node-right">GEN</span>
+            <span class="orbit-node node-bottom">RUN</span>
+            <span class="orbit-node node-left">SYNC</span>
+          </div>
+          <div class="hero-index">01 <span>/</span> 04</div>
+        </section>
+
+        <section class="stats-row" data-view="overview" aria-label="Workspace summary">
+          <div class="stat-card"><span class="stat-label">USER STORIES</span><strong id="storyCount">—</strong><span class="stat-note">from mocked Jira</span></div>
+          <div class="stat-card"><span class="stat-label">READY TO TEST</span><strong id="readyCount">—</strong><span class="stat-note">available for generation</span></div>
+          <div class="stat-card"><span class="stat-label">MCP SERVICES</span><strong>04</strong><span class="stat-note">connected on demand</span></div>
+          <div class="stat-card stat-status"><span class="stat-label">WORKSPACE STATUS</span><strong><i class="health-dot"></i>Operational</strong><span class="stat-note">local tools are standing by</span></div>
+        </section>
+
+        <div class="section-heading" id="jira" data-view="jira">
+          <div><div class="section-kicker">01 — DISCOVER</div><h2>One RPG user stories</h2></div>
+          <div class="story-controls">
+            <label class="sr-only" for="statusFilter">Filter stories by status</label>
+            <select id="statusFilter" class="select-control">
+              <option value="">All statuses</option>
+              <option value="Ready">Ready</option>
+              <option value="In Progress">In progress</option>
+              <option value="Unspecified">Unspecified</option>
+            </select>
+            <button class="icon-button" id="refreshStories" type="button" aria-label="Refresh user stories" title="Refresh stories">↻</button>
+          </div>
+        </div>
+
+        <section class="panel jira-lookup" data-view="jira" aria-labelledby="jiraLookupTitle">
+          <div class="panel-heading">
+            <div><span class="panel-overline">MOCK JIRA · ONE RPG</span><h3 id="jiraLookupTitle">Fetch and analyse a story</h3></div>
+            <span class="run-workflow-tag">STORY SOURCE</span>
+          </div>
+          <label class="field-label" for="frameworkPath">TEST AUTOMATION FRAMEWORK <span class="required">*</span></label>
+          <div class="framework-path-control">
+            <input class="text-input" id="frameworkPath" name="frameworkPath" placeholder="C:\Users\rs75516\RPGAutomation" required>
+            <button class="button button-secondary browse-button" id="browseFramework" type="button">Browse</button>
+          </div>
+          <p class="field-hint">Choose an existing framework. OASIS scans it read-only; only individually approved proposals can write files.</p>
+          <div class="jira-fetch-row">
+            <div class="jira-id-field">
+              <label class="field-label" for="jiraStoryId">JIRA ID</label>
+              <input class="text-input" id="jiraStoryId" name="jiraStoryId" placeholder="ZS0001" autocomplete="off" spellcheck="false">
+            </div>
+            <button class="button button-secondary" id="fetchAnalyzeJira" type="button">Fetch and analyse</button>
+          </div>
+          <p class="field-hint" id="jiraFetchStatus" role="status" aria-live="polite">
+            Enter a mocked Jira ID such as ZS0001, ZS0002, or ZS003.
+          </p>
+          <section class="jira-story-details" id="jiraStoryDetails" aria-live="polite" hidden>
+            <div class="jira-story-heading">
+              <div><span class="story-id" id="jiraStoryKey"></span><h4 id="jiraStoryTitle"></h4></div>
+              <span class="status-badge" id="jiraStoryStatus"></span>
+            </div>
+            <p class="jira-story-description" id="jiraStoryDescription"></p>
+            <div class="jira-analysis">
+              <span class="panel-overline">ACCEPTANCE CRITERIA · SOURCE OF TRUTH</span>
+              <ol id="jiraCriteria"></ol>
+              <div class="jira-analysis-notes">
+                <span class="panel-overline">ANALYSIS · VERIFY AGAINST THE STORY</span>
+                <p id="jiraAnalysisSummary"></p>
+                <div id="jiraCriterionAnalysis"></div>
+                <ul id="jiraAnalysisQuestions" hidden></ul>
+                <div id="jiraImplementationPlan" hidden>
+                  <span class="panel-overline">IMPLEMENTATION · GENERATION / RUN</span>
+                  <ul id="jiraAnalysisImplementationNotes"></ul>
+                </div>
+              </div>
+            </div>
+            <section class="framework-evidence" id="jiraFrameworkEvidence" aria-label="Selected framework evidence" hidden>
+              <div class="panel-overline">FRAMEWORK SCAN · VERIFIED INVENTORY</div>
+              <p class="field-hint" id="frameworkEvidenceSummary"></p>
+              <div class="evidence-columns">
+                <div><strong>Recorded user flows</strong><ul id="frameworkFlows"></ul></div>
+                <div><strong>Page-object methods</strong><ul id="frameworkPageObjects"></ul></div>
+              </div>
+              <p class="field-hint" id="frameworkPropertyNote"></p>
+              <details><summary>Verified step-to-page-object calls</summary><ul id="frameworkCallHierarchy"></ul></details>
+            </section>
+            <p class="field-hint">Generation uses retrieved framework evidence after you enable framework-context sharing. Source-bearing generation must use a local model. OASIS can make up to two self-correction attempts before presenting artifacts for individual approval.</p>
+            <div class="jira-generate-row">
+              <button class="button button-primary" id="generateProposals" type="button" disabled><span>✦</span> Prepare context for generation</button>
+              <span class="field-hint" id="generationStatus" role="status" aria-live="polite"></span>
+            </div>
+            <section class="generation-console" id="generationConsoleSection" aria-label="Generation pipeline console" hidden>
+              <div class="panel-overline">GENERATION PIPELINE · LIVE BACKEND EVENTS</div>
+              <div class="generation-progress" id="generationProgress" data-state="running" hidden>
+                <div class="generation-progress-row">
+                  <div class="generation-wheel" aria-hidden="true">
+                    <span class="generation-wheel-orbit generation-wheel-orbit-outer"></span>
+                    <span class="generation-wheel-orbit generation-wheel-orbit-inner"></span>
+                    <span class="generation-wheel-hub">O</span>
+                  </div>
+                  <div class="generation-progress-copy">
+                    <div class="generation-progress-heading">
+                      <span id="generationProgressStage">Queued</span>
+                      <strong id="generationProgressPercent">0%</strong>
+                    </div>
+                    <div
+                      class="generation-progress-track"
+                      id="generationProgressTrack"
+                      role="progressbar"
+                      aria-label="Generation pipeline milestone progress"
+                      aria-valuemin="0"
+                      aria-valuemax="100"
+                      aria-valuenow="0"
+                      aria-valuetext="0% — queued"
+                    >
+                      <span id="generationProgressFill"></span>
+                    </div>
+                    <p class="generation-progress-message" id="generationProgressMessage" role="status" aria-live="polite">
+                      Waiting for the generation service.
+                    </p>
+                  </div>
+                </div>
+                <p class="generation-progress-note">
+                  Progress follows completed pipeline milestones; the model-response stage may take longer.
+                </p>
+              </div>
+              <pre id="generationConsole" role="log" aria-live="polite"></pre>
+            </section>
+          </section>
+        </section>
+
+        <div class="workspace-grid" data-view="jira">
+          <section class="panel stories-panel" aria-label="User stories">
+            <div class="panel-heading">
+              <div><span class="panel-overline">MOCK JIRA · ONE RPG</span><h3>Story backlog</h3></div>
+              <span class="count-chip" id="visibleCount">0 STORIES</span>
+            </div>
+            <div class="story-list" id="storyList" aria-live="polite">
+              <div class="loading-state"><span class="spinner"></span>Loading stories from Jira MCP…</div>
+            </div>
+          </section>
+
+          <section class="panel action-panel" id="actions" aria-label="Automation actions">
+            <div class="panel-heading">
+              <div><span class="panel-overline">02 — AUTOMATE</span><h3>Framework actions</h3></div>
+              <span class="tool-mark">⌘</span>
+            </div>
+            <div class="selected-story" id="selectedStory">
+              <span class="selection-icon">＋</span>
+              <span><strong>No story selected</strong><small>Choose a story to begin</small></span>
+            </div>
+
+            <section class="knowledge-panel" aria-label="Framework Graph RAG knowledge">
+              <div class="knowledge-heading">
+                <span class="panel-overline">FRAMEWORK GRAPH RAG</span>
+                <strong id="knowledgeStatus">CHECKING INDEX</strong>
+              </div>
+              <p class="field-hint" id="knowledgeDetails" role="status" aria-live="polite">
+                Framework source is indexed locally; secrets, auth state, dependencies, and reports are excluded.
+              </p>
+              <button class="button button-secondary knowledge-button" id="indexFramework" type="button">
+                Index framework knowledge
+              </button>
+            </section>
+
+            <section class="knowledge-panel" aria-label="QA feedback flywheel">
+              <div class="knowledge-heading">
+                <span class="panel-overline">QA FEEDBACK FLYWHEEL</span>
+                <strong id="flywheelReadiness">COLLECTING EVIDENCE</strong>
+              </div>
+              <p class="field-hint" id="flywheelDetails" role="status" aria-live="polite">
+                Verified examples can inform later generation locally. Learned-generator routing stays disabled until held-out calibration supports it.
+              </p>
+            </section>
+
+            <section class="model-routing" aria-label="Model capability routing">
+              <div class="model-routing-heading">
+                <span class="panel-overline">MULTI-MODEL ROUTING</span>
+                <strong id="modelRoutingStatus">Checking profiles…</strong>
+              </div>
+              <div class="model-routes" id="modelRoutes">
+                <span class="route-chip">Loading capability routes</span>
+              </div>
+              <label class="model-select-single">STORY ANALYSIS MODEL<select class="model-select" id="analysisModel"></select></label>
+              <div class="model-select-grid">
+                <label>GENERATION MODEL<select class="model-select" id="generateModel"></select></label>
+                <label>UPDATE MODEL<select class="model-select" id="updateModel"></select></label>
+              </div>
+              <p class="field-hint">Only the selected model receives each request. Selecting a hosted analysis or generation model sends that request to its provider after local redaction and value-free auditing. Updates and failure repair remain local-only; use Ollama whenever framework data must stay on this machine.</p>
+            </section>
+
+            <form id="actionForm" autocomplete="off">
+              <label class="field-label" for="frameworkGuidance">FRAMEWORK GUIDANCE <span class="optional">OPTIONAL · MAX 4000 CHARS</span></label>
+              <textarea class="text-input guidance-input" id="frameworkGuidance" name="frameworkGuidance" rows="2" maxlength="4000" placeholder="Describe non-sensitive fixtures, page objects, or test conventions for the model."></textarea>
+              <p class="field-hint">Generate and update require framework excerpts; failure investigation includes them only when checked. Selecting a hosted generation model sends the selected story and application context, plus any included framework excerpts, to that provider after local redaction.</p>
+              <label class="context-consent" for="includeFrameworkContext">
+                <input id="includeFrameworkContext" name="includeFrameworkContext" type="checkbox">
+                <span>Include retrieved framework excerpts in generate/update requests</span>
+              </label>
+              <p class="field-hint">The selected story, matched application requirements, optional guidance, and—if enabled—relevant framework excerpts may be sent to the selected provider. Before every model request, OASIS redacts detected credentials, private keys, emails, SSNs, and payment-card numbers. This pattern-based scan can miss confidential details; do not use a cloud provider for data that must remain private.</p>
+
+              <p class="field-hint">Generate and update actions are available from the Jira story review. Each proposed file requires individual approval before it is written.</p>
+            </form>
+          </section>
+        </div>
+
+        <section class="panel activity-panel" id="activity" data-view="run">
+          <div class="panel-heading">
+            <div><span class="panel-overline">03 — EXECUTE & OBSERVE</span><h3>Run activity</h3></div>
+            <span class="activity-state" id="activityState"><span class="health-dot"></span> WAITING</span>
+          </div>
+          <section class="run-workflow" id="runFramework" aria-labelledby="runFrameworkTitle">
+            <div class="run-workflow-heading">
+              <div><span class="panel-overline">SELECT · RUN · REVIEW</span><h3 id="runFrameworkTitle">Choose a framework and feature</h3></div>
+              <span class="run-workflow-tag">RUN CONFIGURATION</span>
+            </div>
+            <div class="run-framework-selection">
+              <span class="field-label">SELECTED FRAMEWORK</span>
+              <span class="selected-framework-path" id="runFrameworkPathSummary">Choose a framework in Jira or browse here.</span>
+              <button class="button button-secondary browse-button" id="browseFrameworkFromRun" type="button">Browse framework</button>
+            </div>
+
+            <label class="field-label" for="featureSelect">FEATURE FILE TO RUN <span class="optional">OPTIONAL</span></label>
+            <select class="text-input feature-select" id="featureSelect" name="featureSelect" disabled>
+              <option value="">Load features from framework…</option>
+            </select>
+            <p class="field-hint" id="featureHint" role="status" aria-live="polite">
+              Select a feature to run only that file, or leave it empty to run the full suite.
+            </p>
+            <label class="field-label" for="tagExpression">CUCUMBER TAG EXPRESSION <span class="optional">OPTIONAL</span></label>
+            <input class="text-input" id="tagExpression" name="tagExpression" placeholder="@smoke and not @slow" disabled>
+            <p class="field-hint" id="tagHint">Tag filtering is enabled only when the detected framework uses Cucumber.</p>
+
+            <label class="field-label" for="executable">EXECUTABLE</label>
+            <input class="text-input" id="executable" name="executable" value="node" placeholder="node">
+            <p class="field-hint">RPGAutomation requires Node.js 20+. If OASIS cannot find <code>node</code>, enter the full path to <code>node.exe</code>.</p>
+            <label class="field-label args-label" for="arguments">ARGUMENTS <span class="optional">ONE PER LINE</span></label>
+            <textarea class="text-input args-input" id="arguments" name="arguments" rows="3" placeholder="--import&#10;tsx&#10;./node_modules/@cucumber/cucumber/bin/cucumber.js"></textarea>
+            <button class="button button-run" id="runButton" type="button"><span>▶</span> Run test framework</button>
+            <p class="field-hint">Runs directly without a shell. Only run commands you trust.</p>
+          </section>
+
+          <div class="activity-empty" id="activityEmpty">
+            <div class="empty-glyph">⌁</div>
+            <div><strong>Your workspace is ready.</strong><p>Generated artifacts and test run reports will appear here.</p></div>
+          </div>
+          <section class="execution-report" id="executionReport" aria-labelledby="executionReportTitle" hidden>
+            <div class="execution-report-heading">
+              <div><span class="panel-overline">EXECUTION REPORT</span><h4 id="executionReportTitle">Latest test run</h4></div>
+              <span class="report-outcome" id="reportOutcome"></span>
+            </div>
+            <dl class="report-summary">
+              <div><dt>Feature</dt><dd id="reportFeature"></dd></div>
+              <div><dt>Duration</dt><dd id="reportDuration"></dd></div>
+              <div><dt>Exit code</dt><dd id="reportExitCode"></dd></div>
+              <div><dt>Report file</dt><dd id="reportPath"></dd></div>
+            </dl>
+            <div class="execution-output">
+              <h5>Test output</h5>
+              <pre id="reportOutput"></pre>
+            </div>
+            <details class="execution-details">
+              <summary>Full execution details</summary>
+              <pre id="reportDetailsOutput"></pre>
+            </details>
+          </section>
+          <pre class="result-output" id="resultOutput" hidden></pre>
+          <div class="repair-actions" id="failureActions" hidden>
+            <p>A failed run is available for investigation. OASIS will not change framework files without your approval.</p>
+            <button class="button button-secondary" id="investigateFailure" type="button">Investigate failure</button>
+          </div>
+        </section>
+
+        <section class="page-view" id="storyTellerView" data-view="story-teller" hidden aria-labelledby="storyTellerTitle">
+          <div class="section-heading">
+            <div><div class="section-kicker">02 — CAPTURE APPLICATION KNOWLEDGE</div><h2 id="storyTellerTitle">Story Teller</h2></div>
+          </div>
+          <section class="panel story-teller-panel">
+            <div class="panel-heading">
+              <div><span class="panel-overline">ONE RPG · USER-PROVIDED SOURCE</span><h3>Add application-under-test details</h3></div>
+              <span class="run-workflow-tag">PROVENANCE-LABELED</span>
+            </div>
+            <p class="field-hint">Add product rules, navigation details, or terminology that is missing from existing test evidence. OASIS stores these as user-provided notes—not verified application behavior—and retrieves relevant notes with that label.</p>
+            <form id="storyTellerForm">
+              <label class="field-label" for="applicationNoteTitle">NOTE TITLE</label>
+              <input class="text-input" id="applicationNoteTitle" maxlength="120" required placeholder="e.g. Character inventory rules">
+              <label class="field-label" for="applicationNoteContent">APPLICATION DETAILS <span class="optional">MAX 8000 CHARS</span></label>
+              <textarea class="text-input story-teller-input" id="applicationNoteContent" maxlength="8000" required rows="6" placeholder="Describe only details you can provide or verify. Include open questions where the behavior is not known."></textarea>
+              <div class="story-teller-actions">
+                <button class="button button-primary" id="saveApplicationNote" type="submit">Save application knowledge</button>
+                <span class="field-hint" id="storyTellerStatus" role="status" aria-live="polite"></span>
+              </div>
+            </form>
+          </section>
+          <section class="panel saved-notes-panel" aria-labelledby="savedNotesTitle">
+            <div class="panel-heading"><div><span class="panel-overline">LOCAL GRAPH RAG SOURCE</span><h3 id="savedNotesTitle">Saved application notes</h3></div></div>
+            <div class="application-notes-list" id="applicationNotesList" aria-live="polite"></div>
+          </section>
+          <section class="panel story-teller-panel" aria-labelledby="updateArtifactTitle">
+            <div class="panel-heading">
+              <div><span class="panel-overline">EXISTING GENERATED FEATURE</span><h3 id="updateArtifactTitle">Prepare a feature update</h3></div>
+              <span class="run-workflow-tag">PREVIEW · APPROVAL REQUIRED</span>
+            </div>
+            <p class="field-hint">Select a mocked Jira story and an existing feature. Update MCP only revises a valid OASIS-generated section; files without that section are not changed.</p>
+            <div class="run-framework-selection">
+              <span class="field-label">SELECTED FRAMEWORK</span>
+              <span class="selected-framework-path" id="storyTellerFrameworkPath">Choose an existing framework.</span>
+              <button class="button button-secondary browse-button" id="browseFrameworkFromStoryTeller" type="button">Browse framework</button>
+            </div>
+            <label class="field-label" for="updateStorySelect">JIRA STORY</label>
+            <select class="text-input" id="updateStorySelect"><option value="">Load mocked stories…</option></select>
+            <label class="field-label" for="updateFeatureSelect">EXISTING FEATURE FILE</label>
+            <select class="text-input" id="updateFeatureSelect" disabled><option value="">Select a framework first…</option></select>
+            <div class="story-teller-actions">
+              <button class="button button-primary" id="updateArtifactButton" type="button" disabled>Prepare update preview</button>
+              <span class="field-hint" id="updateArtifactStatus" role="status" aria-live="polite"></span>
+            </div>
+          </section>
+        </section>
+
+        <section class="page-view settings-view" id="settingsView" data-view="settings" hidden aria-labelledby="settingsTitle">
+          <div class="section-heading">
+            <div><div class="section-kicker">04 — PERSONALIZE</div><h2 id="settingsTitle">Workspace settings</h2></div>
+          </div>
+          <section class="panel settings-panel">
+            <div class="panel-heading"><div><span class="panel-overline">APPEARANCE</span><h3>Choose a workspace theme</h3></div></div>
+            <label class="field-label" for="themeSelect">THEME</label>
+            <select class="text-input" id="themeSelect">
+              <option value="oasis">Oasis green</option>
+              <option value="indigo">Midnight indigo</option>
+              <option value="ember">Ember dusk</option>
+            </select>
+            <p class="field-hint">Your selection is saved in this browser.</p>
+          </section>
+        </section>
+
+        <dialog class="artifact-review-dialog context-review-dialog" id="generationContextDialog" aria-labelledby="generationContextTitle">
+          <div class="repair-dialog-header">
+            <div>
+              <span class="panel-overline">CONTEXT ENGINEERING · LOCAL PREPARATION</span>
+              <h3 id="generationContextTitle">Review context before model request</h3>
+            </div>
+            <button class="icon-button" id="closeGenerationContext" type="button" aria-label="Close context review">×</button>
+          </div>
+          <p class="repair-status" id="generationContextStatus" role="status" aria-live="polite">Preparing Jira, application, RAG, and framework context locally. No model request has been sent.</p>
+          <section class="context-review-section">
+            <h4>Story and acceptance criteria</h4>
+            <p id="generationContextStory"></p>
+            <ol id="generationContextCriteria"></ol>
+          </section>
+          <section class="context-review-section">
+            <h4>Matched application knowledge</h4>
+            <pre id="generationContextApplication"></pre>
+          </section>
+          <section class="context-review-section">
+            <h4>Framework inventory and target folders</h4>
+            <p id="generationContextFrameworkSummary"></p>
+            <ul id="generationContextDestinations"></ul>
+          </section>
+          <section class="context-review-section">
+            <h4>Retrieved framework evidence</h4>
+            <ul id="generationContextEvidence"></ul>
+            <details>
+              <summary>Inspect the exact retrieved framework excerpts</summary>
+              <pre id="generationContextExcerpts"></pre>
+            </details>
+          </section>
+          <label class="context-consent" for="generationContextFrameworkSharing">
+            <input id="generationContextFrameworkSharing" type="checkbox">
+            <span>Include retrieved framework excerpts in this model request</span>
+          </label>
+          <p class="field-hint">The selected model receives the story and application context. This setting controls whether retrieved framework excerpts are included. Hosted-model requests are redacted and logged without prompt values; the pattern-based scan cannot guarantee detection of every confidential detail. OASIS evaluates the result before opening file review.</p>
+          <div class="framework-browser-footer">
+            <button class="button button-primary" id="generateWithPreparedContext" type="button" disabled>Generate with this context</button>
+            <button class="button button-secondary" id="cancelGenerationContext" type="button">Cancel</button>
+          </div>
+        </dialog>
+
+        <dialog class="artifact-review-dialog" id="artifactReviewDialog" aria-labelledby="artifactReviewTitle">
+          <div class="repair-dialog-header">
+            <div>
+              <span class="panel-overline">FRAMEWORK CHANGES · PER-FILE APPROVAL</span>
+              <h3 id="artifactReviewTitle">Review generated artifacts</h3>
+            </div>
+            <button class="icon-button" id="closeArtifactReview" type="button" aria-label="Close artifact review">×</button>
+          </div>
+          <p class="field-hint" id="artifactReviewProgress" role="status" aria-live="polite"></p>
+          <p class="field-hint" id="artifactReviewAnalysis"></p>
+          <p class="field-hint">No framework files are changed until you approve that specific file. Skipping or closing leaves unapproved files unchanged. Approving writes that file immediately.</p>
+          <div class="artifact-review-list" id="artifactReviewList"></div>
+          <p class="repair-status" id="artifactReviewStatus" role="status" aria-live="polite"></p>
+          <div class="repair-dialog-actions">
+            <button class="button button-secondary" id="cancelArtifactReview" type="button">Discard pending files</button>
+          </div>
+        </dialog>
+
+        <dialog class="repair-dialog" id="repairDialog" aria-labelledby="repairDialogTitle">
+          <div class="repair-dialog-header">
+            <div>
+              <span class="panel-overline">FAILURE REVIEW · APPROVAL REQUIRED</span>
+              <h3 id="repairDialogTitle">Investigate failed run</h3>
+            </div>
+            <button class="icon-button" id="closeRepairDialog" type="button" aria-label="Close failure review">×</button>
+          </div>
+          <p class="field-hint">The failure output is sent to the selected code-update model. Framework excerpts are included only when sharing is enabled; cloud models require sharing to be enabled.</p>
+          <p class="repair-diagnosis" id="repairDiagnosis" role="status" aria-live="polite"></p>
+          <section id="repairPlanSection" hidden>
+            <h4>Findings and fix plan</h4>
+            <ol id="repairPlan"></ol>
+          </section>
+          <section id="repairQuestionSection" hidden>
+            <label class="field-label" for="repairAnswer">OASIS needs more information</label>
+            <p id="repairQuestion"></p>
+            <textarea class="text-input repair-answer" id="repairAnswer" rows="3" maxlength="4000"></textarea>
+            <button class="button button-secondary" id="continueRepair" type="button">Continue investigation</button>
+          </section>
+          <section id="repairDiffSection" hidden>
+            <h4>Proposed framework changes</h4>
+            <div id="repairDiffs"></div>
+            <p class="field-hint">Review each diff. Nothing is written until you approve that specific file.</p>
+          </section>
+          <p class="repair-status" id="repairStatus" role="status" aria-live="polite"></p>
+          <div class="repair-dialog-actions">
+            <button class="button button-secondary" id="rejectFix" type="button" hidden>Reject remaining files</button>
+          </div>
+        </dialog>
+
+        <dialog class="framework-browser" id="frameworkBrowser" aria-labelledby="frameworkBrowserTitle">
+          <div class="framework-browser-header">
+            <div>
+              <span class="panel-overline">LOCAL FRAMEWORK PICKER</span>
+              <h3 id="frameworkBrowserTitle">Browse folders</h3>
+            </div>
+            <button class="icon-button" id="closeFrameworkBrowser" type="button" aria-label="Close folder browser">×</button>
+          </div>
+          <p class="browser-current-path" id="frameworkBrowserPath" role="status" aria-live="polite"></p>
+          <div class="framework-browser-toolbar">
+            <button class="button button-secondary" id="frameworkBrowseUp" type="button">Up one level</button>
+          </div>
+          <div class="framework-directory-list" id="frameworkDirectoryList" aria-label="Folders"></div>
+          <div class="framework-browser-footer">
+            <button class="button button-primary" id="selectFrameworkFolder" type="button">Use this folder</button>
+            <button class="button button-secondary" id="cancelFrameworkBrowser" type="button">Cancel</button>
+          </div>
+        </dialog>
+
+        <footer class="page-footer"><span>OASIS · OPEN AUTOMATION SYSTEM FOR INTELLIGENT SOFTWARE</span><span>BUILT FOR ONE RPG <i></i></span></footer>
+      </main>
+    </div>
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  </body>
+</html>

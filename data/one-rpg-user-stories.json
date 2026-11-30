@@ -1,0 +1,25 @@
+[
+  {
+    "id": "ZS0001",
+    "title": "Open eForms",
+    "description": "As a One RPG User I should be able to open eforms.",
+    "acceptanceCriteria": [
+      "eforms Home page successfully loaded"
+    ],
+    "status": "Unspecified"
+  },
+  {
+    "id": "ZS0002",
+    "title": "Open the Library tab in Percipio",
+    "description": "As a RPG user I should be able to access and open newly added tab Library in Percipio Home page.",
+    "acceptanceCriteria": [],
+    "status": "Unspecified"
+  },
+  {
+    "id": "ZS003",
+    "title": "Access ZenPolicies from My Applications",
+    "description": "As a One RPG user I should be able to access ZenPolicies option added under My Applications.",
+    "acceptanceCriteria": [],
+    "status": "Unspecified"
+  }
+]

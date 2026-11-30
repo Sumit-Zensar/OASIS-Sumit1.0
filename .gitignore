@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.idea/
+build/
+dist/
+oasis-reports/
+.env
+config/models.json
+data/framework-metadata/
+data/knowledge/
+data/feedback/
+data/logs/
