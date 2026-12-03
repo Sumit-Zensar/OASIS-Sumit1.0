@@ -9,16 +9,17 @@ import uuid
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
 
 from oasis.cli import call_mcp
+from oasis.blueprint_approval import sign_blueprint_approval
 from oasis.framework_browser import list_framework_directories, list_framework_features
 from oasis.failure_repair import (
     approve_repair,
@@ -26,6 +27,7 @@ from oasis.failure_repair import (
     latest_run_report,
     reject_repair,
 )
+from oasis.framework import resolve_framework_directory, resolve_framework_report
 from oasis.feedback_store import (
     MAX_GENERATION_REPAIR_ATTEMPTS,
     feedback_summary,
@@ -156,6 +158,8 @@ class GenerationProposalRequest(BaseModel):
     include_framework_context: bool = False
     allow_cloud_sharing: bool = False
     context_id: str | None = Field(default=None, max_length=64)
+    phase: Literal["blueprint", "implementation"] = "implementation"
+    blueprint_id: str | None = Field(default=None, max_length=64)
     repair_feedback: str | None = Field(default=None, max_length=4000)
 
 
@@ -184,7 +188,7 @@ async def mcp_request(server: str, tool: str, arguments: dict[str, Any]) -> Any:
 async def dashboard(request: Request) -> HTMLResponse:
     asset_version = max(
         (PACKAGE_ROOT / "static" / asset).stat().st_mtime_ns
-        for asset in ("app.css", "app.js")
+        for asset in ("app.css", "app.js", "oasis.svg", "oasis-logo.png")
     )
     return TEMPLATES.TemplateResponse(
         request=request,
@@ -396,6 +400,7 @@ async def _build_generation_proposal(
 ) -> dict[str, Any]:
     selected = _generation_profile(request)
     prepared_context = None
+    approved_blueprint = None
     if request.context_id:
         record = _get_generation_context(request.context_id)
         prepared_context = record["context"]
@@ -404,6 +409,25 @@ async def _build_generation_proposal(
         requested_path = Path(request.framework_path).expanduser().resolve()
         if str(requested_path).casefold() != prepared_context["framework_path"].casefold():
             raise ValueError("The prepared context belongs to a different framework path.")
+        if request.blueprint_id:
+            blueprint_record = record.get("blueprint")
+            if (
+                not isinstance(blueprint_record, dict)
+                or blueprint_record.get("id") != request.blueprint_id
+                or not blueprint_record.get("approved")
+                or not isinstance(blueprint_record.get("payload"), dict)
+            ):
+                raise ValueError(
+                    "Approve the current feature blueprint before generating implementation code."
+                )
+            approved_blueprint = {
+                **blueprint_record["payload"],
+                "approvalToken": sign_blueprint_approval(
+                    request.story_id,
+                    request.framework_path,
+                    blueprint_record["payload"]["blueprint"],
+                ),
+            }
     proposal_context = prepared_context
     if feedback_case_id is None:
         feedback_case_id = uuid.uuid4().hex
@@ -489,6 +513,7 @@ async def _build_generation_proposal(
         progress=progress,
         prepared_context=proposal_context,
         repair_feedback=request.repair_feedback,
+        approved_blueprint=approved_blueprint,
     )
     if progress:
         progress(
@@ -610,6 +635,36 @@ async def _build_generation_proposal(
     }
 
 
+async def _build_generation_blueprint(
+    request: GenerationProposalRequest,
+    progress: Callable[[str, int, str], None] | None = None,
+) -> dict[str, Any]:
+    if not request.context_id:
+        raise ValueError("Prepare and review framework context before requesting a blueprint.")
+    if not request.include_framework_context:
+        raise ValueError("Enable framework-context sharing before requesting a blueprint.")
+    _generation_profile(request)
+    record = _get_generation_context(request.context_id)
+    context = record["context"]
+    if context["story_id"] != request.story_id.strip().upper():
+        raise ValueError("The prepared context belongs to a different Jira story.")
+    requested_path = Path(request.framework_path).expanduser().resolve()
+    if str(requested_path).casefold() != context["framework_path"].casefold():
+        raise ValueError("The prepared context belongs to a different framework path.")
+    result = await propose_story_artifacts(
+        story_id=request.story_id.strip().upper(),
+        framework_path=request.framework_path,
+        include_framework_context=request.include_framework_context,
+        framework_guidance=request.framework_guidance,
+        model_profile=request.model_profile,
+        allow_cloud_sharing=request.allow_cloud_sharing,
+        progress=progress,
+        prepared_context=context,
+        blueprint_only=True,
+    )
+    return result
+
+
 async def _build_generation_proposal_with_repairs(
     request: GenerationProposalRequest,
     progress: Callable[[str, int, str], None] | None = None,
@@ -665,7 +720,7 @@ async def _build_generation_proposal_with_repairs(
             repair_attempts = record_repair_attempt(case_id=feedback_case_id)
             if context_record is not None:
                 context_record["repair_attempts"] = repair_attempts
-            repair_feedback = _generation_error_message(error)
+            repair_feedback = _generation_repair_feedback(error)
             if progress:
                 progress(
                     f"Quality validation failed. Starting self-correction attempt "
@@ -714,6 +769,18 @@ def _generation_error_message(error: Exception) -> str:
     return str(error).strip() or type(error).__name__
 
 
+def _generation_repair_feedback(error: Exception) -> str:
+    message = _generation_error_message(error)
+    if "unresolved selector placeholder" not in message.casefold():
+        return message
+    return (
+        f"{message}\nDo not repeat or rename the placeholder, or guess a locator. "
+        "Use only retrieved framework or supplied DOM/accessibility evidence. If that "
+        "evidence does not establish the locator, return a concise question and an "
+        "empty artifacts array."
+    )
+
+
 def _is_repairable_generation_error(error: Exception) -> bool:
     message = _generation_error_message(error).casefold()
     validation_markers = (
@@ -735,6 +802,7 @@ def _is_repairable_generation_error(error: Exception) -> bool:
         "feature blueprint cites",
         "gherkin syntax validation failed",
         "generated typescript has a syntax error",
+        "unresolved selector placeholder",
         "generation quality gate failed",
         "framework evidence not retrieved",
         "acceptance criterion",
@@ -748,6 +816,7 @@ def _is_repairable_generation_error(error: Exception) -> bool:
         "story-specific naming convention",
         "generated typescript must target",
         "artifact destination is not an existing",
+        "was not retrieved in full; refusing to update it",
     )
     return any(marker in message for marker in validation_markers)
 
@@ -848,6 +917,31 @@ async def generate_proposals(request: GenerationProposalRequest) -> dict[str, An
             status_code=400,
             detail="Generation repairs are applied automatically from quality-gate feedback.",
         )
+    if not request.context_id or not request.blueprint_id:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Approve a feature blueprint through /api/generate/jobs before "
+                "requesting implementation artifacts."
+            ),
+        )
+    try:
+        context_record = _get_generation_context(request.context_id)
+    except ValueError as error:
+        raise HTTPException(status_code=410, detail=str(error)) from error
+    blueprint = context_record.get("blueprint")
+    if (
+        not isinstance(blueprint, dict)
+        or blueprint.get("id") != request.blueprint_id
+        or not blueprint.get("approved")
+        or blueprint.get("consumed")
+        or not isinstance(blueprint.get("payload"), dict)
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="Review and approve the current feature blueprint before generating code.",
+        )
+    blueprint["consumed"] = True
     case_id = uuid.uuid4().hex
     try:
         _start_generation_feedback_case(request, case_id, selected)
@@ -903,7 +997,7 @@ def _record_generation_failure(case_id: str, failure_code: str) -> str:
 async def _run_generation_job(
     job_id: str,
     request: GenerationProposalRequest,
-    feedback_case_id: str,
+    feedback_case_id: str | None,
 ) -> None:
     job = generation_jobs[job_id]
 
@@ -925,17 +1019,43 @@ async def _run_generation_job(
         })
 
     try:
-        result = await asyncio.wait_for(
-            _build_generation_proposal_with_repairs(
-                request,
-                progress,
-                feedback_case_id=feedback_case_id,
-            ),
-            timeout=GENERATION_TIMEOUT_SECONDS,
-        )
+        if request.phase == "blueprint":
+            result = await asyncio.wait_for(
+                _build_generation_blueprint(request, progress),
+                timeout=GENERATION_TIMEOUT_SECONDS,
+            )
+            approved_blueprint = result.pop("approvedBlueprint", None)
+            if not result.get("question") and not isinstance(approved_blueprint, dict):
+                raise ValueError("Generate MCP returned no reviewable feature blueprint.")
+            if approved_blueprint is not None:
+                context_record = _get_generation_context(request.context_id or "")
+                blueprint_id = uuid.uuid4().hex
+                context_record["blueprint"] = {
+                    "id": blueprint_id,
+                    "payload": approved_blueprint,
+                    "approved": False,
+                    "consumed": False,
+                    "created_at": datetime.now(timezone.utc),
+                    "model_profile": request.model_profile,
+                    "allow_cloud_sharing": request.allow_cloud_sharing,
+                }
+                result["blueprintId"] = blueprint_id
+        else:
+            result = await asyncio.wait_for(
+                _build_generation_proposal_with_repairs(
+                    request,
+                    progress,
+                    feedback_case_id=feedback_case_id,
+                ),
+                timeout=GENERATION_TIMEOUT_SECONDS,
+            )
         job["result"] = result
         job["status"] = "completed"
-        if result.get("question"):
+        if request.phase == "blueprint" and result.get("blueprintId"):
+            completion_message = (
+                "Feature blueprint is ready for review. Implementation code has not been generated."
+            )
+        elif result.get("question"):
             completion_message = (
                 "Generation paused for clarification. No framework file was changed."
             )
@@ -948,7 +1068,7 @@ async def _run_generation_job(
         progress(
             completion_message,
             100,
-            "complete",
+            "awaiting-clarification" if result.get("question") else "complete",
         )
     except Exception as error:
         logger.exception("Generation job %s failed.", job_id)
@@ -963,18 +1083,19 @@ async def _run_generation_job(
             )
         )
         job["repairable"] = _is_repairable_generation_error(error)
-        try:
-            record_case_failure(
-                case_id=feedback_case_id,
-                failure_code=(
-                    "candidate_validation_failed"
-                    if job["repairable"]
-                    else "generation_workflow_failed"
-                ),
-            )
-        except (sqlite3.Error, ValueError):
-            logger.exception("Unable to persist generation failure feedback for job %s.", job_id)
-            job["feedbackError"] = "Failure details could not be saved to the local feedback ledger."
+        if feedback_case_id:
+            try:
+                record_case_failure(
+                    case_id=feedback_case_id,
+                    failure_code=(
+                        "candidate_validation_failed"
+                        if job["repairable"]
+                        else "generation_workflow_failed"
+                    ),
+                )
+            except (sqlite3.Error, ValueError):
+                logger.exception("Unable to persist generation failure feedback for job %s.", job_id)
+                job["feedbackError"] = "Failure details could not be saved to the local feedback ledger."
         job["status"] = "failed"
         progress(
             f"Generation stopped: {job['error']}",
@@ -987,6 +1108,7 @@ async def _run_generation_job(
 async def start_generation_job(request: GenerationProposalRequest) -> dict[str, str]:
     selected = _generation_profile(request)
     context_record = None
+    blueprint_to_approve = None
     if request.repair_feedback:
         raise HTTPException(
             status_code=400,
@@ -997,22 +1119,62 @@ async def start_generation_job(request: GenerationProposalRequest) -> dict[str, 
             context_record = _get_generation_context(request.context_id)
         except ValueError as error:
             raise HTTPException(status_code=410, detail=str(error)) from error
+    if request.phase == "blueprint":
+        if context_record is None:
+            raise HTTPException(
+                status_code=400,
+                detail="Prepare and review framework context before requesting a blueprint.",
+            )
+        context = context_record["context"]
+        if (
+            context["story_id"] != request.story_id.strip().upper()
+            or context["framework_path"].casefold()
+            != str(Path(request.framework_path).expanduser().resolve()).casefold()
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="The prepared context belongs to a different story or framework.",
+            )
+        context_record.pop("blueprint", None)
+    elif context_record is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Prepare and review framework context before generating implementation code.",
+        )
+    else:
+        blueprint = context_record.get("blueprint")
+        if (
+            not isinstance(blueprint, dict)
+            or blueprint.get("id") != request.blueprint_id
+            or blueprint.get("approved")
+            or blueprint.get("consumed")
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="Review and approve the current feature blueprint before generating code.",
+            )
+        blueprint_to_approve = blueprint
     for existing_id in list(generation_jobs):
         if len(generation_jobs) <= 24:
             break
         if generation_jobs[existing_id]["status"] != "running":
             del generation_jobs[existing_id]
     job_id = uuid.uuid4().hex
-    feedback_case_id = job_id
-    try:
-        _start_generation_feedback_case(request, feedback_case_id, selected)
-    except (sqlite3.Error, ValueError) as error:
-        raise HTTPException(
-            status_code=503,
-            detail=f"Could not start durable feedback tracking: {error}",
-        ) from error
-    if context_record is not None:
-        context_record["feedback_case_id"] = feedback_case_id
+    feedback_case_id = None
+    if request.phase == "implementation":
+        feedback_case_id = job_id
+        try:
+            _start_generation_feedback_case(request, feedback_case_id, selected)
+        except (sqlite3.Error, ValueError) as error:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Could not start durable feedback tracking: {error}",
+            ) from error
+        if context_record is not None:
+            context_record["feedback_case_id"] = feedback_case_id
+    if blueprint_to_approve is not None:
+        blueprint_to_approve["approved"] = True
+        blueprint_to_approve["consumed"] = True
     generation_jobs[job_id] = {
         "status": "running",
         "progress": {
@@ -1168,7 +1330,7 @@ async def update_proposal(request: UpdateRequest) -> dict[str, Any]:
             framework_path=request.framework_path,
             artifacts=[{
                 "path": artifact_path,
-                "purpose": f"Update the OASIS-generated section for {request.story_id.upper()}.",
+                "purpose": f"Update the selected feature for {request.story_id.upper()}.",
                 "evidencePaths": [artifact_path],
                 "content": artifact_content,
             }],
@@ -1180,7 +1342,7 @@ async def update_proposal(request: UpdateRequest) -> dict[str, Any]:
             **review,
             "analysis": (
                 f"Update MCP prepared a preview for {artifact_path}. "
-                "Only the existing OASIS-generated section is eligible for approval."
+                "Existing user-authored lines are protected by a preservation check."
             ),
             "artifacts": review["artifacts"],
         }
@@ -1252,14 +1414,57 @@ async def run_framework(request: RunRequest) -> Any:
 
 
 @app.get("/api/run/latest")
-async def latest_run(framework_path: str = Query(min_length=1)) -> dict[str, Any]:
+async def latest_run(framework_path: str = Query(min_length=1)) -> JSONResponse:
     try:
         report = await asyncio.to_thread(latest_run_report, framework_path)
-        return {"report": report}
+        return JSONResponse(
+            {"report": report},
+            headers={"Cache-Control": "no-store"},
+        )
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     except OSError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
+
+
+@app.get("/api/run/report")
+async def framework_run_report(
+    framework_path: str = Query(min_length=1),
+    report_path: str = Query(min_length=1),
+    download: bool = False,
+) -> FileResponse:
+    try:
+        report = await asyncio.to_thread(latest_run_report, framework_path)
+        framework_reports = report.get("frameworkReports", []) if report else []
+        if not isinstance(framework_reports, list) or not any(
+            item.get("path") == report_path and item.get("format") == "html"
+            for item in framework_reports
+            if isinstance(item, dict)
+        ):
+            raise HTTPException(status_code=404, detail="No HTML report is available for the latest run.")
+        root = resolve_framework_directory(framework_path)
+        path = resolve_framework_report(root, report_path)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    except OSError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+
+    return FileResponse(
+        path,
+        media_type="text/html",
+        filename=path.name if download else None,
+        headers={
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": (
+                "sandbox allow-scripts; default-src 'self' data: blob:; "
+                "script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: data:; "
+                "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+                "font-src 'self' data: blob:; connect-src 'self' data: blob:; "
+                "object-src 'none'; base-uri 'none'"
+            ),
+        },
+    )
 
 
 @app.post("/api/run/investigate")

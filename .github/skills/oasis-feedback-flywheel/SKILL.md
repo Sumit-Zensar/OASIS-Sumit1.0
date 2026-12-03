@@ -25,7 +25,7 @@ Use this skill when changing retrieval, generation routing, QA feedback, model e
 
 ## Privacy and rollout
 
-- Keep framework code, stories, feedback, embeddings, and run metadata local by default. Do not send them to an embedding service or training provider without explicit consent.
+- Keep feedback records, embeddings, and run metadata in the local store. Model inference is separate: story analysis and generation route through the configured profile, with hosted routing enabled by the web UI for hosted profiles; generation excerpts additionally require framework-context sharing. Do not describe those flows as having a separate hosted-only per-request consent checkbox. Hosted updates and failure investigations use `code_update` and require fresh, one-request consent, including for every follow-up; model profile selection alone is not consent for those flows. OASIS has no training-provider path; do not imply that prompts are used for training.
 - Avoid retaining raw prompts and logs. The current SQLite ledger stores story embeddings rather than raw story text, plus hashes, relative paths, review decisions, structured quality checks, model identifiers, and run metadata. It persists artifact content only after QA approval so that an exact passing run can qualify it as a future local example; it never stores stdout/stderr.
 - Make feedback durable, versioned, exportable, and deletable. Surface storage failures instead of claiming a decision was learned.
 - Introduce learned routes in shadow mode first, compare them against the incumbent route, then use a bounded canary with rollback. Continue QA review until the measured process explicitly supports reducing it.

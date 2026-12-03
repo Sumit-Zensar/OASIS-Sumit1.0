@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -12,6 +13,41 @@ from oasis.mcps.run import run_test_framework
 
 
 class RunnerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_run_report_lists_framework_reports_updated_during_run(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory).resolve()
+            reports = root / "reports"
+            reports.mkdir()
+            stale_report = reports / "old-report.html"
+            stale_report.write_text("<html>old</html>", encoding="utf-8")
+            old_timestamp = time.time() - 30
+            os.utime(stale_report, (old_timestamp, old_timestamp))
+            html_report = reports / "cucumber-report.html"
+            json_report = reports / "cucumber-report.json"
+
+            def write_current_reports(command, cwd, timeout_seconds, environment=None):
+                html_report.write_text("<html>current</html>", encoding="utf-8")
+                json_report.write_text("[]", encoding="utf-8")
+                return 0, False, "passed", ""
+
+            with patch(
+                "oasis.mcps.run._run_command",
+                side_effect=write_current_reports,
+            ):
+                report = json.loads(await run_test_framework(
+                    str(root),
+                    "node",
+                    ["cucumber.js"],
+                ))
+
+            self.assertEqual(
+                [
+                    {"path": "reports/cucumber-report.html", "format": "html"},
+                    {"path": "reports/cucumber-report.json", "format": "json"},
+                ],
+                report["frameworkReports"],
+            )
+
     async def test_selected_cucumber_feature_overrides_project_feature_glob(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory).resolve()

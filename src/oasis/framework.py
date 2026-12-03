@@ -3,7 +3,8 @@ from __future__ import annotations
 import ast
 import json
 import re
-from pathlib import Path
+from datetime import datetime
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 START_MARKER = "# <oasis-generated>"
@@ -34,6 +35,72 @@ def resolve_framework_file(root: Path, relative_path: str, *, must_exist: bool =
     if must_exist and not resolved.exists():
         raise ValueError(f"Artifact path does not exist: {relative_path}")
     return resolved
+
+
+def framework_report_artifacts(
+    root: Path,
+    started_at: str,
+    finished_at: str,
+    previous: dict[str, tuple[int, int]] | None = None,
+) -> list[dict[str, str]]:
+    reports = root / "reports"
+    if reports.is_symlink() or not reports.is_dir():
+        return []
+    try:
+        started = datetime.fromisoformat(started_at).timestamp()
+        finished = datetime.fromisoformat(finished_at).timestamp()
+    except (TypeError, ValueError):
+        return []
+
+    artifacts = []
+    for path in sorted(reports.iterdir()):
+        if path.is_symlink() or not path.is_file():
+            continue
+        suffix = path.suffix.casefold()
+        if suffix not in {".html", ".json"}:
+            continue
+        relative_path = path.relative_to(root).as_posix()
+        stat = path.stat()
+        if previous is None:
+            is_current = started <= stat.st_mtime <= finished + 1
+        else:
+            is_current = previous.get(relative_path) != (stat.st_mtime_ns, stat.st_size)
+        if is_current:
+            artifacts.append({"path": relative_path, "format": suffix[1:]})
+    return artifacts
+
+
+def framework_report_snapshot(root: Path) -> dict[str, tuple[int, int]]:
+    reports = root / "reports"
+    if reports.is_symlink() or not reports.is_dir():
+        return {}
+
+    snapshot = {}
+    for path in sorted(reports.iterdir()):
+        if path.is_symlink() or not path.is_file() or path.suffix.casefold() not in {".html", ".json"}:
+            continue
+        stat = path.stat()
+        snapshot[path.relative_to(root).as_posix()] = (stat.st_mtime_ns, stat.st_size)
+    return snapshot
+
+
+def resolve_framework_report(root: Path, relative_path: str) -> Path:
+    report_path = PurePosixPath(relative_path.replace("\\", "/"))
+    if (
+        report_path.is_absolute()
+        or len(report_path.parts) != 2
+        or report_path.parts[0] != "reports"
+        or any(part in {".", ".."} for part in report_path.parts)
+    ):
+        raise ValueError("Report paths must identify a file directly inside reports/.")
+
+    reports = root / "reports"
+    path = reports / report_path.parts[1]
+    if reports.is_symlink() or not reports.is_dir():
+        raise ValueError("Framework reports must be stored in a regular reports/ directory.")
+    if path.is_symlink() or not path.is_file() or path.suffix.casefold() not in {".html", ".json"}:
+        raise ValueError("Framework report must be a regular HTML or JSON file.")
+    return path
 
 
 def slug(value: str) -> str:
@@ -131,6 +198,7 @@ def model_feature_file(
     *,
     additional_definitions: set[str] | None = None,
     allow_undefined_steps: bool = False,
+    wrap_generated: bool = True,
 ) -> str:
     source = content.strip()
     if source.startswith("```"):
@@ -163,6 +231,8 @@ def model_feature_file(
             "Generated Gherkin uses steps with no matching framework definitions: "
             + ", ".join(unknown_steps)
         )
+    if not wrap_generated:
+        return f"{source}\n"
     return f"{FEATURE_START_MARKER}\n{source}\n{FEATURE_END_MARKER}\n"
 
 

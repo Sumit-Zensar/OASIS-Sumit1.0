@@ -209,6 +209,95 @@ class LangGraphWorkflowTests(unittest.IsolatedAsyncioTestCase):
             [call.args for call in call_mcp.await_args_list],
         )
 
+    async def test_context_retrieves_complete_existing_feature_destination(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            (root / "package.json").write_text(
+                '{"devDependencies":{"@cucumber/cucumber":"^11","playwright":"^1"}}',
+                encoding="utf-8",
+            )
+            features = root / "features"
+            features.mkdir()
+            existing_feature = (
+                "Feature: eForms\n"
+                "  Scenario: Existing eForms flow\n"
+                "    Given I open the application\n"
+            )
+            (features / "eforms.feature").write_text(existing_feature, encoding="utf-8")
+            steps = root / "src" / "steps"
+            pages = root / "src" / "pages"
+            steps.mkdir(parents=True)
+            pages.mkdir(parents=True)
+            (steps / "application.steps.ts").write_text(
+                'Given("I open the application", async function () {});',
+                encoding="utf-8",
+            )
+            (pages / "OneRpgPage.ts").write_text(
+                "export class OneRpgPage {}",
+                encoding="utf-8",
+            )
+            story = {
+                "id": "ZS0001",
+                "title": "Open eForms",
+                "description": "Open eForms.",
+                "acceptanceCriteria": ["The page opens."],
+            }
+            with (
+                patch(
+                    "oasis.workflow.call_mcp",
+                    new_callable=AsyncMock,
+                    return_value=story,
+                ),
+                patch(
+                    "oasis.workflow.application_context_for_story",
+                    return_value={
+                        "targetApplication": "eForms",
+                        "userProvidedRequirements": [],
+                        "savedApplicationNotes": [],
+                    },
+                ),
+                patch(
+                    "oasis.workflow.index_framework",
+                    return_value={
+                        "frameworkMetadata": {
+                            "metadataComplete": True,
+                            "metadataFingerprint": "fingerprint",
+                            "frameworkType": "playwright-cucumber",
+                        },
+                    },
+                ),
+                patch(
+                    "oasis.workflow.retrieve_framework_context",
+                    return_value={
+                        "context": (
+                            "[page_object: OneRpgPage | source: src/pages/OneRpgPage.ts]\n"
+                            "Existing page object."
+                        ),
+                        "matches": [{"source": "src/pages/OneRpgPage.ts"}],
+                    },
+                ),
+                patch(
+                    "oasis.workflow.load_framework_metadata",
+                    return_value={
+                        "filesByRole": {
+                            "features": ["features/eforms.feature"],
+                            "stepDefinitions": ["src/steps/application.steps.ts"],
+                            "pageObjects": ["src/pages/OneRpgPage.ts"],
+                        },
+                    },
+                ),
+            ):
+                context = await prepare_story_artifacts_context(
+                    story_id="ZS0001",
+                    framework_path=str(root),
+                )
+
+        self.assertIn("features/eforms.feature", context["source_paths"])
+        self.assertIn(
+            existing_feature,
+            context["retrieved"]["context"],
+        )
+
     async def test_context_includes_existing_feature_folder_without_feature_files(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)

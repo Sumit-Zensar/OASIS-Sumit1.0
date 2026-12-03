@@ -16,7 +16,11 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from oasis.framework import resolve_framework_directory, resolve_framework_file
+from oasis.framework import (
+    framework_report_artifacts,
+    resolve_framework_directory,
+    resolve_framework_file,
+)
 from oasis.knowledge import index_framework, retrieve_framework_context
 from oasis.models import ModelRouter
 from oasis.security import redact_sensitive_text
@@ -118,6 +122,12 @@ def latest_run_report(framework_path: str) -> dict[str, Any] | None:
     if not isinstance(report, dict) or not isinstance(report.get("passed"), bool):
         raise ValueError("Latest run report has an invalid format.")
     report["reportPath"] = latest.relative_to(root).as_posix()
+    if "frameworkReports" not in report:
+        report["frameworkReports"] = framework_report_artifacts(
+            root,
+            str(report.get("startedAt", "")),
+            str(report.get("finishedAt", "")),
+        )
     return report
 
 

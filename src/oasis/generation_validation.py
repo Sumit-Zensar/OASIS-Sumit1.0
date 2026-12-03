@@ -112,6 +112,26 @@ process.stdout.write(JSON.stringify(result));
 """
 
 _STEP_LINE = re.compile(r"^\s*(?:Given|When|Then|And|But)\s+(.+?)\s*$")
+_SELECTOR_PLACEHOLDER_PATTERNS = (
+    re.compile(
+        r"(?im)^\s*(?://|/\*|\*)\s*(?:replace|update)\b.{0,200}"
+        r"\bactual\s+(?:selector|locator)\b"
+    ),
+    re.compile(
+        r"(?im)^\s*(?://|/\*|\*)\s*TODO\b.{0,200}"
+        r"\b(?:selector|locator|placeholder)\b"
+    ),
+)
+
+
+class UnresolvedSelectorPlaceholderError(ValueError):
+    def __init__(self, path: str, line_number: int) -> None:
+        self.path = path
+        self.line_number = line_number
+        super().__init__(
+            "Generated TypeScript contains an unresolved selector placeholder "
+            f"at {path}:{line_number}; no artifacts were staged."
+        )
 
 
 def _gherkin_steps(content: str) -> list[str]:
@@ -130,6 +150,16 @@ def validate_gherkin_and_typescript(
     typescript_artifacts: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     steps = _gherkin_steps(feature_content)
+    for artifact in typescript_artifacts or []:
+        for line_number, line in enumerate(artifact["content"].splitlines(), 1):
+            if any(
+                pattern.search(line)
+                for pattern in _SELECTOR_PLACEHOLDER_PATTERNS
+            ):
+                raise UnresolvedSelectorPlaceholderError(
+                    artifact["path"],
+                    line_number,
+                )
     payload = {
         "feature": feature_content,
         "steps": steps,

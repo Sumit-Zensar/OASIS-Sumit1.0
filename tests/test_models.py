@@ -196,7 +196,35 @@ class ModelRouterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("sent_to_external_model_with_redaction", audit["decision"])
         self.assertTrue(audit["sourceBearingContextIncluded"])
 
-    async def test_external_code_updates_remain_blocked_with_cloud_opt_in(self) -> None:
+    async def test_external_code_updates_are_allowed_with_cloud_opt_in(self) -> None:
+        router = ModelRouter([
+            ModelProfile(
+                name="cloud-coder",
+                model="openai/example-model",
+                capabilities=["code_update"],
+                is_default=True,
+            ),
+        ])
+        response = SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content="updated source"))]
+        )
+
+        with patch("oasis.models.acompletion", new_callable=AsyncMock) as completion:
+            completion.return_value = response
+            result = await router.complete(
+                "code_update",
+                system_prompt="system",
+                user_prompt="source update",
+                allow_cloud_sharing=True,
+            )
+
+        self.assertEqual("updated source", result.content)
+        completion.assert_awaited_once()
+        audit = json.loads(self.audit_path.read_text(encoding="utf-8"))
+        self.assertEqual("sent_to_external_model_with_redaction", audit["decision"])
+        self.assertTrue(audit["sourceBearingContextIncluded"])
+
+    async def test_external_code_updates_require_cloud_opt_in(self) -> None:
         router = ModelRouter([
             ModelProfile(
                 name="cloud-coder",
@@ -207,12 +235,11 @@ class ModelRouterTests(unittest.IsolatedAsyncioTestCase):
         ])
 
         with patch("oasis.models.acompletion", new_callable=AsyncMock) as completion:
-            with self.assertRaisesRegex(RuntimeError, "disabled for code update requests"):
+            with self.assertRaisesRegex(RuntimeError, "External model requests are disabled"):
                 await router.complete(
                     "code_update",
                     system_prompt="system",
                     user_prompt="source update",
-                    allow_cloud_sharing=True,
                 )
 
         completion.assert_not_awaited()

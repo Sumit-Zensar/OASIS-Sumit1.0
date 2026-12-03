@@ -1,17 +1,23 @@
 from __future__ import annotations
 
 import json
+import logging
+import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from mcp.server.fastmcp import FastMCP
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from oasis.blueprint_approval import verify_blueprint_approval
 from oasis.framework import (
+    FEATURE_END_MARKER,
+    FEATURE_START_MARKER,
     default_artifact_path,
     model_test_file,
     model_feature_file,
     new_test_file,
+    replace_generated_feature_block,
     resolve_framework_directory,
     resolve_framework_file,
     STEP_DEFINITION_PATTERN,
@@ -20,6 +26,7 @@ from oasis.framework_analysis import (
     validate_framework_context,
     validate_proposed_artifacts,
 )
+from oasis.generation_review import _diff, _validate_preserved_content
 from oasis.framework_context import (
     compact_framework_context,
     framework_context_sections,
@@ -28,9 +35,13 @@ from oasis.framework_metadata import (
     framework_metadata_summary,
     refresh_framework_metadata,
 )
-from oasis.generation_validation import validate_gherkin_and_typescript
+from oasis.generation_validation import (
+    UnresolvedSelectorPlaceholderError,
+    validate_gherkin_and_typescript,
+)
 from oasis.knowledge import application_context_for_story
 from oasis.models import (
+    ModelCompletion,
     ModelRouter,
     get_model_router,
     json_schema_response_format,
@@ -44,6 +55,8 @@ from oasis.prompts import (
 
 mcp = FastMCP("oasis-generate-mcp")
 model_router: ModelRouter = get_model_router()
+logger = logging.getLogger(__name__)
+MAX_BLUEPRINT_REPAIR_RETRIES = 2
 
 
 class ProposedArtifact(BaseModel):
@@ -64,6 +77,19 @@ class ArtifactProposalResponse(BaseModel):
     artifacts: list[ProposedArtifact] = Field(max_length=8)
 
 
+class ArtifactBlueprintResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    artifact_type: Literal["step_definition", "page_object"]
+    path: str = Field(min_length=1, max_length=240)
+    operation: Literal["create", "update"]
+    purpose: str = Field(min_length=1, max_length=1000)
+    planned_steps: list[str] = Field(max_length=32)
+    planned_methods: list[str] = Field(max_length=32)
+    evidence_paths: list[str] = Field(min_length=1, max_length=8)
+    criteria_covered: list[str] = Field(max_length=32)
+
+
 class FeatureBlueprintResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -72,6 +98,10 @@ class FeatureBlueprintResponse(BaseModel):
     feature_content: str | None = Field(max_length=16 * 1024)
     evidence_paths: list[str] = Field(max_length=8)
     criteria_covered: list[str] = Field(max_length=32)
+    artifact_blueprints: list[ArtifactBlueprintResponse] = Field(
+        default_factory=list,
+        max_length=8,
+    )
 
 
 def _generation_metadata(
@@ -147,6 +177,111 @@ def _parse_feature_blueprint(content: str) -> FeatureBlueprintResponse:
         FeatureBlueprintResponse,
         "feature-blueprint",
     )
+
+
+def _validate_artifact_blueprints(
+    *,
+    root: Path,
+    blueprints: list[ArtifactBlueprintResponse],
+    missing_steps: list[str],
+    allowed_directories: set[str],
+    complete_sources: set[str],
+    source_paths: set[str],
+    criteria_ids: set[str],
+    inventory: dict[str, Any],
+) -> list[ArtifactBlueprintResponse]:
+    validated: list[ArtifactBlueprintResponse] = []
+    seen_paths: set[str] = set()
+    planned_steps: list[str] = []
+
+    for blueprint in blueprints:
+        relative_path = Path(blueprint.path.replace("\\", "/")).as_posix()
+        parent = Path(relative_path).parent.as_posix()
+        expected_directory = (
+            "src/steps"
+            if blueprint.artifact_type == "step_definition"
+            else "src/pages"
+        )
+        if (
+            Path(relative_path).suffix.casefold() != ".ts"
+            or not (parent == expected_directory or parent.startswith(expected_directory + "/"))
+            or parent not in allowed_directories
+        ):
+            raise ValueError(
+                "Implementation blueprint targets must be .ts files under an existing "
+                f"{expected_directory} directory: {blueprint.path}"
+            )
+        if relative_path in seen_paths:
+            raise ValueError(
+                f"Implementation blueprint contains duplicate target paths: {relative_path}"
+            )
+        seen_paths.add(relative_path)
+        target = resolve_framework_file(root, relative_path)
+        if blueprint.operation == "update":
+            if not target.is_file() or relative_path not in inventory["files"]:
+                raise ValueError(
+                    f"Implementation blueprint update target does not exist: {relative_path}"
+                )
+            if relative_path not in complete_sources:
+                raise ValueError(
+                    f"Existing source {relative_path} was not retrieved in full; "
+                    "refusing to plan an update."
+                )
+        elif target.exists():
+            raise ValueError(
+                f"Implementation blueprint marks an existing file for creation: {relative_path}"
+            )
+
+        cited_sources = {
+            Path(path.replace("\\", "/")).as_posix()
+            for path in blueprint.evidence_paths
+        }
+        unsupported_sources = sorted(cited_sources - source_paths)
+        if not cited_sources or unsupported_sources:
+            raise ValueError(
+                f"Implementation blueprint {relative_path} cites framework evidence not "
+                f"retrieved for this request: {', '.join(unsupported_sources) or '(none)'}."
+            )
+        unknown_criteria = set(blueprint.criteria_covered) - criteria_ids
+        if unknown_criteria:
+            raise ValueError(
+                f"Implementation blueprint {relative_path} cites unknown acceptance "
+                "criteria: " + ", ".join(sorted(unknown_criteria))
+            )
+        if blueprint.artifact_type == "step_definition":
+            if not blueprint.planned_steps or blueprint.planned_methods:
+                raise ValueError(
+                    f"Step-definition blueprint {relative_path} must have non-empty "
+                    "planned_steps containing unmatched step texts and an empty "
+                    "planned_methods list."
+                )
+            planned_steps.extend(blueprint.planned_steps)
+        elif blueprint.planned_steps or not blueprint.planned_methods:
+            raise ValueError(
+                f"Page-object blueprint {relative_path} must list planned methods only."
+            )
+        else:
+            existing_methods = {
+                method["name"]
+                for method in inventory["methods"]
+                if method["path"] == relative_path
+            }
+            duplicate_methods = sorted(
+                existing_methods.intersection(blueprint.planned_methods)
+            )
+            if duplicate_methods:
+                raise ValueError(
+                    f"Page-object blueprint {relative_path} plans methods that already "
+                    "exist: " + ", ".join(duplicate_methods)
+                )
+        validated.append(blueprint.model_copy(update={"path": relative_path}))
+
+    if sorted(planned_steps) != sorted(missing_steps) or len(planned_steps) != len(set(planned_steps)):
+        raise ValueError(
+            "Implementation blueprints must cover every unmatched feature step exactly once "
+            "and must not plan reusable steps."
+        )
+    return validated
 
 
 def _parse_model_response(
@@ -282,6 +417,16 @@ def _blueprint_framework_evidence(
                 f"[blueprint_evidence: Existing Cucumber steps | source: {path}]\n"
                 + "\n".join(f"- {expression}" for expression in expressions)
             )
+    page_sections = sorted(
+        (
+            section
+            for source, section in selected_by_source.items()
+            if "/pages/" in f"/{source.casefold()}"
+            and source.casefold().endswith((".ts", ".js", ".mjs", ".cjs"))
+        ),
+        key=lambda section: source_priority[section.source.replace("\\", "/")],
+    )
+    evidence.extend(section.content for section in page_sections)
     if not evidence:
         fallback_sections = sorted(
             selected_by_source.values(),
@@ -339,6 +484,41 @@ def _blueprint_application_context(
     return compacted
 
 
+def _has_named_user_interface_requirements(
+    application_context: dict[str, Any] | None,
+) -> bool:
+    context = application_context or {}
+    requirements = context.get("userProvidedRequirements", [])
+    if not isinstance(requirements, list):
+        return False
+    for requirement in requirements:
+        if not isinstance(requirement, dict):
+            continue
+        navigation_steps = requirement.get("navigation_steps")
+        title_assertion = requirement.get("title_assertion")
+        visible_text = (
+            title_assertion.get("expected_visible_text")
+            if isinstance(title_assertion, dict)
+            else None
+        )
+        if (
+            isinstance(navigation_steps, list)
+            and any(isinstance(step, str) and step.strip() for step in navigation_steps)
+            and isinstance(visible_text, str)
+            and visible_text.strip()
+        ):
+            return True
+    return False
+
+
+def _is_locator_evidence_question(question: str) -> bool:
+    normalized = question.casefold()
+    return "evidence" in normalized and any(
+        term in normalized
+        for term in ("dom", "accessibility", "selector", "locator")
+    )
+
+
 def _validate_prompt_budget(
     system_prompt: str,
     user_prompt: str,
@@ -363,6 +543,12 @@ def _constrained_response_format(
     schema = response_format["json_schema"]["schema"]
     if response_model is FeatureBlueprintResponse:
         evidence_properties = schema["properties"]
+        artifact_evidence_properties = schema["$defs"][
+            "ArtifactBlueprintResponse"
+        ]["properties"]
+        artifact_evidence_properties["evidence_paths"]["items"]["enum"] = source_paths
+        if criteria_ids:
+            artifact_evidence_properties["criteria_covered"]["items"]["enum"] = criteria_ids
     else:
         evidence_properties = schema["$defs"]["ProposedArtifact"]["properties"]
     evidence_properties["evidence_paths"]["items"]["enum"] = source_paths
@@ -381,7 +567,7 @@ def _bounded_framework_prompt(
     max_tokens: int,
     response_model: type[BaseModel],
     criteria_ids: list[str],
-) -> tuple[str, list[str], dict[str, Any]]:
+) -> tuple[str, list[str], dict[str, Any], set[str]]:
     source_placeholder = "__OASIS_RETRIEVED_SOURCE_PATHS__"
     context_placeholder = "__OASIS_RETRIEVED_FRAMEWORK_CONTEXT__"
     prompt_template = "\n".join(prompt_parts)
@@ -426,7 +612,14 @@ def _bounded_framework_prompt(
         json.dumps(bounded_sources, ensure_ascii=False, separators=(",", ":")),
     ).replace(context_placeholder, bounded_context)
     _validate_prompt_budget(system_prompt, user_prompt, prompt_budget)
-    return user_prompt, bounded_sources, response_format
+    complete_sources = {
+        section.source.replace("\\", "/")
+        for section in framework_context_sections(bounded_context)
+        if section.kind == "framework_file"
+        and "[Excerpt abbreviated to fit the model context budget.]" not in section.content
+        and "[truncated]" not in section.content
+    }
+    return user_prompt, bounded_sources, response_format, complete_sources
 
 
 def _reject_truncated_completion(completion: Any, response_name: str) -> None:
@@ -474,6 +667,8 @@ async def _propose_cucumber_artifacts(
     criteria_catalog: list[dict[str, str]],
     allowed_directories: set[str],
     expected_feature_path: str,
+    blueprint_only: bool = False,
+    approved_blueprint: dict[str, Any] | None = None,
 ) -> str:
     if (
         Path(expected_feature_path).suffix.casefold() != ".feature"
@@ -482,21 +677,74 @@ async def _propose_cucumber_artifacts(
         raise ValueError(
             "The feature blueprint destination is not an existing framework feature directory."
         )
+    existing_feature: str | None = None
+    has_generated_feature_block = False
+    cursor = root
+    for part in Path(expected_feature_path).parts:
+        cursor = cursor / part
+        if cursor.is_symlink():
+            raise ValueError(
+                f"The selected feature destination traverses a symbolic link: {expected_feature_path}"
+            )
     feature_target = resolve_framework_file(root, expected_feature_path)
     if feature_target.exists():
-        raise ValueError(
-            f"Refusing to overwrite an existing feature file: {expected_feature_path}"
+        if not feature_target.is_file():
+            raise ValueError(
+                f"The selected feature destination is not a regular file: {expected_feature_path}"
+            )
+        if feature_target.stat().st_size > 256 * 1024:
+            raise ValueError(
+                f"Existing feature exceeds the 256 KiB source limit: {expected_feature_path}"
+            )
+        try:
+            existing_feature = feature_target.read_text(encoding="utf-8")
+        except UnicodeDecodeError as error:
+            raise ValueError(
+                f"Existing feature is not UTF-8 text: {expected_feature_path}"
+            ) from error
+        has_generated_feature_block = (
+            FEATURE_START_MARKER in existing_feature
+            or FEATURE_END_MARKER in existing_feature
         )
+        source_sections = [
+            section
+            for section in framework_context_sections(framework_context)
+            if section.kind == "framework_file"
+            and section.source.replace("\\", "/") == expected_feature_path
+        ]
+        if (
+            expected_feature_path not in source_paths
+            or len(source_sections) != 1
+            or source_sections[0].content.partition("\n")[2] != existing_feature.rstrip("\r\n")
+        ):
+            raise ValueError(
+                f"Existing feature {expected_feature_path} was not retrieved in full; "
+                "refusing to update it."
+            )
 
     blueprint_system_prompt = (
         "Write one concise Gherkin feature for the Jira story and cover every acceptance "
         "criterion. Treat user-provided requirements as requested behavior; use framework "
         "evidence only for existing conventions and steps. Do not add optional checks or invent "
         "selectors, routes, or readiness signals. Ask only if essential requested behavior is "
-        "missing. Return JSON only."
+        "missing. If a complete existing feature is supplied at the destination, update that "
+        "feature by adding the requested scenario and preserving all existing scenarios. Include "
+        "every required field in the response schema, including a concise analysis. Return JSON only."
     )
     blueprint_max_tokens = 1400
     blueprint_evidence = _blueprint_framework_evidence(framework_context, source_paths)
+    complete_sources = {
+        section.source.replace("\\", "/")
+        for section in framework_context_sections(framework_context)
+        if section.kind == "framework_file"
+        and "[Excerpt abbreviated to fit the model context budget.]" not in section.content
+        and "[truncated]" not in section.content
+    }
+    implementation_directories = sorted({
+        path
+        for path in allowed_directories
+        if any(path == base or path.startswith(base + "/") for base in ("src/steps", "src/pages"))
+    })
     compact_application_context = _blueprint_application_context(application_context)
     blueprint_story = {
         "id": story.get("id"),
@@ -504,35 +752,64 @@ async def _propose_cucumber_artifacts(
         "description": story.get("description"),
         "acceptanceCriteria": criteria_catalog,
     }
-    blueprint_prompt, blueprint_source_paths, blueprint_response_format = (
-        _bounded_framework_prompt(
-            prompt_parts=[
-                f"Framework: {metadata['frameworkType']}; feature destination: {expected_feature_path}",
-                "Jira story and required acceptance criteria:",
-                json.dumps(blueprint_story, ensure_ascii=False, separators=(",", ":")),
-                "User-provided application requirements; treat these as requested behavior:",
-                json.dumps(
-                    compact_application_context,
-                    ensure_ascii=False,
-                    separators=(",", ":"),
-                ),
-                "Additional user framework guidance:",
-                (framework_guidance or "").strip() or "(none)",
-                "Relevant existing Gherkin example and reusable step expressions:",
-                "__OASIS_RETRIEVED_FRAMEWORK_CONTEXT__",
-                "Exact retrieved source paths you may cite:",
-                "__OASIS_RETRIEVED_SOURCE_PATHS__",
-                "Return exactly one outcome. Success: question=null, feature_content is the "
-                "complete Gherkin feature, and both lists contain the exact required values. "
-                "Clarification: question explains missing essential behavior, feature_content=null, "
-                "and both lists are empty. Never return both a question and feature_content. "
-                "Do not add optional title, URL, branding, or metadata checks. Return JSON only.",
-                (
-                    "Repair feedback:\n" + repair_feedback
-                    if repair_feedback
-                    else "No prior repair feedback."
-                ),
-            ],
+    blueprint_prompt_parts = [
+        f"Framework: {metadata['frameworkType']}; feature destination: {expected_feature_path}",
+        "Existing feature at the destination; preserve all existing scenarios and add "
+        "the requested scenario. If no file exists, create a new feature:",
+        existing_feature if existing_feature is not None else "(no existing feature)",
+        "Jira story and required acceptance criteria:",
+        json.dumps(blueprint_story, ensure_ascii=False, separators=(",", ":")),
+        "User-provided application requirements; treat these as requested behavior:",
+        json.dumps(
+            compact_application_context,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ),
+        "Additional user framework guidance:",
+        (framework_guidance or "").strip() or "(none)",
+        "Relevant existing feature, step-definition, and page-object evidence:",
+        "__OASIS_RETRIEVED_FRAMEWORK_CONTEXT__",
+        "Existing full-source implementation candidates and allowed directories:",
+        json.dumps({
+            "completeSourcePaths": sorted(complete_sources),
+            "existingDirectories": implementation_directories,
+        }, ensure_ascii=False, separators=(",", ":")),
+        "Exact retrieved source paths you may cite:",
+        "__OASIS_RETRIEVED_SOURCE_PATHS__",
+        "Return exactly one outcome and include every required response-schema field. "
+        "Always include a concise analysis. Success: question=null, feature_content is the "
+        "complete Gherkin feature, evidence_paths and criteria_covered contain the exact "
+        "required values, and artifact_blueprints is a list. Clarification: question explains "
+        "missing essential behavior, feature_content=null, and all evidence, criteria, and "
+        "artifact-plan lists are empty. Never return both a question and feature_content. "
+        "Compare every feature step against existing Cucumber expressions: place only unmatched "
+        "step texts into exactly one step_definition plan; leave reusable steps out. For each "
+        "planned file include its exact relative path, create/update operation, purpose, "
+        "planned_steps or planned_methods, evidence_paths, and criteria_covered. Use an "
+        "existing-file destination only when its path is in completeSourcePaths; otherwise "
+        "choose a new .ts path under an existing src/steps or src/pages directory. Include "
+        "a page_object plan only for genuinely missing page behavior, and reuse existing "
+        "page methods rather than duplicating them. If no implementation is needed, return "
+        "an empty artifact_blueprints list. Do not invent directories or cite folder paths. "
+        "For every step_definition blueprint, planned_steps must be a non-empty list of the "
+        "exact unmatched Gherkin step texts and planned_methods must be empty. For every "
+        "page_object blueprint, planned_steps must be empty and planned_methods must be a "
+        "non-empty list of new page-object method names. Never put method names in "
+        "planned_steps or Gherkin steps in planned_methods. "
+        "The local validator will reject plans that do not exactly cover unmatched steps. "
+        "Do not add optional title, URL, branding, or metadata checks. Return JSON only.",
+        (
+            "Repair feedback:\n" + repair_feedback
+            if repair_feedback
+            else "No prior repair feedback."
+        ),
+    ]
+
+    def build_blueprint_prompt(
+        prompt_parts: list[str],
+    ) -> tuple[str, list[str], dict[str, Any], set[str]]:
+        return _bounded_framework_prompt(
+            prompt_parts=prompt_parts,
             system_prompt=blueprint_system_prompt,
             framework_context=blueprint_evidence,
             source_paths=source_paths,
@@ -541,32 +818,98 @@ async def _propose_cucumber_artifacts(
             response_model=FeatureBlueprintResponse,
             criteria_ids=[item["id"] for item in criteria_catalog],
         )
-    )
-    blueprint_completion = await model_router.complete(
-        "code_generation",
-        system_prompt=blueprint_system_prompt,
-        user_prompt=blueprint_prompt,
-        profile_name=model_profile,
-        allow_cloud_sharing=allow_cloud_sharing,
-        response_format=blueprint_response_format,
-        max_tokens=blueprint_max_tokens,
-    )
-    if blueprint_completion is None:
-        raise ValueError(
-            "Configure a model with the code_generation capability to create a feature blueprint."
+
+    async def request_blueprint_completion(
+        prompt_parts: list[str],
+    ) -> tuple[ModelCompletion, list[str]]:
+        (
+            blueprint_prompt,
+            requested_source_paths,
+            blueprint_response_format,
+            _,
+        ) = build_blueprint_prompt(prompt_parts)
+        completion = await model_router.complete(
+            "code_generation",
+            system_prompt=blueprint_system_prompt,
+            user_prompt=blueprint_prompt,
+            profile_name=model_profile,
+            allow_cloud_sharing=allow_cloud_sharing,
+            response_format=blueprint_response_format,
+            max_tokens=blueprint_max_tokens,
         )
-    _reject_truncated_completion(blueprint_completion, "feature-blueprint")
-    blueprint = _parse_feature_blueprint(blueprint_completion.content)
+        if completion is None:
+            raise ValueError(
+                "Configure a model with the code_generation capability to create a feature blueprint."
+            )
+        _reject_truncated_completion(completion, "feature-blueprint")
+        return completion, requested_source_paths
+
+    if approved_blueprint is not None:
+        _, blueprint_source_paths, _, _ = build_blueprint_prompt(blueprint_prompt_parts)
+        payload = approved_blueprint.get("blueprint")
+        if not isinstance(payload, dict):
+            raise ValueError("The approved feature blueprint is missing its validated payload.")
+        try:
+            blueprint = FeatureBlueprintResponse.model_validate(payload)
+        except ValidationError as error:
+            raise ValueError(
+                "The approved feature blueprint no longer matches the expected schema."
+            ) from error
+        blueprint_profile = str(approved_blueprint.get("modelProfile") or model_profile or "")
+        blueprint_model = str(approved_blueprint.get("model") or "")
+    else:
+        blueprint = None
+        blueprint_schema_feedback = None
+        blueprint_retries_used = 0
+        while blueprint is None:
+            prompt_parts = list(blueprint_prompt_parts)
+            if blueprint_schema_feedback:
+                prompt_parts.append(
+                    "The previous response failed schema validation:\n"
+                    f"{blueprint_schema_feedback}\n"
+                    "Return the complete JSON object again, including every required field."
+                )
+            blueprint_completion, blueprint_source_paths = (
+                await request_blueprint_completion(prompt_parts)
+            )
+            try:
+                blueprint = _parse_feature_blueprint(blueprint_completion.content)
+            except ValueError as error:
+                if blueprint_retries_used >= MAX_BLUEPRINT_REPAIR_RETRIES:
+                    raise ValueError(
+                        f"{error} Automatic blueprint-repair attempts exhausted "
+                        f"({MAX_BLUEPRINT_REPAIR_RETRIES})."
+                    ) from error
+                blueprint_schema_feedback = str(error)
+                blueprint_retries_used += 1
+                logger.warning(
+                    "Feature blueprint response failed schema validation; retrying "
+                    "attempt %d/%d: %s",
+                    blueprint_retries_used,
+                    MAX_BLUEPRINT_REPAIR_RETRIES,
+                    error,
+                )
+                continue
+            blueprint_profile = blueprint_completion.profile
+            blueprint_model = blueprint_completion.model
+            break
+        if blueprint is None:
+            raise RuntimeError("Feature blueprint generation ended without a validated response.")
     if blueprint.question:
-        if blueprint.feature_content or blueprint.evidence_paths or blueprint.criteria_covered:
+        if (
+            blueprint.feature_content
+            or blueprint.evidence_paths
+            or blueprint.criteria_covered
+            or blueprint.artifact_blueprints
+        ):
             raise ValueError("The feature blueprint returned both a question and feature content.")
         return json.dumps({
             "analysis": blueprint.analysis,
             "question": blueprint.question,
             "artifacts": [],
             "framework": metadata["frameworkType"],
-            "modelProfile": blueprint_completion.profile,
-            "model": blueprint_completion.model,
+            "modelProfile": blueprint_profile,
+            "model": blueprint_model,
             "frameworkAnalysis": _framework_analysis_payload(metadata, inventory),
         })
     if not blueprint.feature_content:
@@ -586,6 +929,8 @@ async def _propose_cucumber_artifacts(
         Path(path.replace("\\", "/")).as_posix()
         for path in blueprint.evidence_paths
     }
+    if existing_feature is not None:
+        evidence_paths.add(expected_feature_path)
     normalized_sources = {
         Path(path.replace("\\", "/")).as_posix()
         for path in blueprint_source_paths
@@ -601,7 +946,30 @@ async def _propose_cucumber_artifacts(
         blueprint.feature_content,
         root,
         allow_undefined_steps=True,
+        wrap_generated=existing_feature is None or has_generated_feature_block,
     )
+    if (
+        existing_feature is not None
+        and not has_generated_feature_block
+        and (
+            FEATURE_START_MARKER in feature_content
+            or FEATURE_END_MARKER in feature_content
+        )
+    ):
+        raise ValueError(
+            "The proposal cannot mark user-authored feature content as OASIS-generated."
+        )
+    if existing_feature is not None and has_generated_feature_block:
+        feature_content = replace_generated_feature_block(
+            existing_feature,
+            feature_content,
+        )
+    if existing_feature is not None:
+        _validate_preserved_content(
+            expected_feature_path,
+            existing_feature,
+            feature_content,
+        )
     feature_validation = validate_gherkin_and_typescript(
         framework_path=root,
         feature_content=feature_content,
@@ -631,11 +999,207 @@ async def _propose_cucumber_artifacts(
         elif step not in missing_steps:
             missing_steps.append(step)
 
+    def validate_artifact_plan(
+        candidate: FeatureBlueprintResponse,
+        candidate_source_paths: list[str],
+    ) -> list[ArtifactBlueprintResponse]:
+        return _validate_artifact_blueprints(
+            root=root,
+            blueprints=candidate.artifact_blueprints,
+            missing_steps=missing_steps,
+            allowed_directories=allowed_directories,
+            complete_sources=complete_sources,
+            source_paths={
+                Path(path.replace("\\", "/")).as_posix()
+                for path in candidate_source_paths
+            },
+            criteria_ids=valid_criteria,
+            inventory=inventory,
+        )
+
+    try:
+        artifact_blueprints = validate_artifact_plan(blueprint, blueprint_source_paths)
+    except ValueError as error:
+        if approved_blueprint is not None:
+            raise
+
+        plan_validation_error = error
+        plan_repaired = False
+        while blueprint_retries_used < MAX_BLUEPRINT_REPAIR_RETRIES:
+            blueprint_retries_used += 1
+            repair_prompt_parts = list(blueprint_prompt_parts)
+            if blueprint_schema_feedback:
+                repair_prompt_parts.append(
+                    "Previous schema validation feedback:\n" + blueprint_schema_feedback
+                )
+            repair_prompt_parts.extend([
+                "Blueprint planning validation feedback:",
+                str(plan_validation_error),
+                "Repair only artifact_blueprints. Preserve question, feature_content, "
+                "evidence_paths, and criteria_covered exactly; do not change the validated "
+                "feature or its citations.",
+                "Validated fields to preserve exactly:",
+                json.dumps({
+                    "question": blueprint.question,
+                    "feature_content": blueprint.feature_content,
+                    "evidence_paths": blueprint.evidence_paths,
+                    "criteria_covered": blueprint.criteria_covered,
+                }, ensure_ascii=False, separators=(",", ":")),
+                "For each step_definition blueprint, set planned_steps to the exact unmatched "
+                "Gherkin step texts assigned to that file and planned_methods to []. For each "
+                "page_object blueprint, set planned_steps to [] and planned_methods to only "
+                "the new methods required by those unmatched steps. Cover every unmatched step "
+                "exactly once and do not include reusable steps.",
+            ])
+            retry_completion, retry_source_paths = (
+                await request_blueprint_completion(repair_prompt_parts)
+            )
+            try:
+                repaired_blueprint = _parse_feature_blueprint(retry_completion.content)
+            except ValueError as retry_error:
+                plan_validation_error = retry_error
+                logger.warning(
+                    "Feature blueprint repair response failed validation; "
+                    "attempt %d/%d: %s",
+                    blueprint_retries_used,
+                    MAX_BLUEPRINT_REPAIR_RETRIES,
+                    retry_error,
+                )
+                continue
+
+            if (
+                repaired_blueprint.question != blueprint.question
+                or repaired_blueprint.feature_content != blueprint.feature_content
+                or repaired_blueprint.evidence_paths != blueprint.evidence_paths
+                or repaired_blueprint.criteria_covered != blueprint.criteria_covered
+            ):
+                plan_validation_error = ValueError(
+                    "Blueprint repair must preserve question, feature_content, "
+                    "evidence_paths, and criteria_covered exactly."
+                )
+                logger.warning(
+                    "Feature blueprint repair changed validated feature fields; "
+                    "attempt %d/%d",
+                    blueprint_retries_used,
+                    MAX_BLUEPRINT_REPAIR_RETRIES,
+                )
+                continue
+
+            normalized_retry_sources = {
+                Path(path.replace("\\", "/")).as_posix()
+                for path in retry_source_paths
+            }
+            unsupported_retry_evidence = sorted(
+                evidence_paths - normalized_retry_sources
+            )
+            if unsupported_retry_evidence:
+                plan_validation_error = ValueError(
+                    "Blueprint repair no longer has the retrieved evidence paths "
+                    "required by the validated feature: "
+                    + ", ".join(unsupported_retry_evidence)
+                )
+                continue
+
+            try:
+                repaired_artifact_blueprints = validate_artifact_plan(
+                    repaired_blueprint,
+                    retry_source_paths,
+                )
+            except ValueError as retry_error:
+                plan_validation_error = retry_error
+                logger.warning(
+                    "Feature blueprint plan failed validation; retrying "
+                    "attempt %d/%d: %s",
+                    blueprint_retries_used,
+                    MAX_BLUEPRINT_REPAIR_RETRIES,
+                    retry_error,
+                )
+                continue
+
+            blueprint = repaired_blueprint
+            blueprint.artifact_blueprints = repaired_artifact_blueprints
+            blueprint_source_paths = retry_source_paths
+            blueprint_profile = retry_completion.profile
+            blueprint_model = retry_completion.model
+            artifact_blueprints = repaired_artifact_blueprints
+            plan_repaired = True
+            break
+
+        if not plan_repaired:
+            raise ValueError(
+                f"{plan_validation_error} Automatic blueprint-repair attempts exhausted "
+                f"({MAX_BLUEPRINT_REPAIR_RETRIES})."
+            ) from plan_validation_error
+    blueprint.artifact_blueprints = artifact_blueprints
+
+    linked_page_paths: set[str] = set()
+    for item in reusable_steps:
+        step_marker = f'[{item["path"]}:{item["line"]}]'
+        for edge in inventory["callHierarchy"]:
+            if edge["from"].endswith(step_marker) and "[" in edge["to"]:
+                target_path = edge["to"].rsplit("[", 1)[-1].rstrip("]")
+                if target_path.startswith("src/pages/"):
+                    linked_page_paths.add(target_path)
+    step_file_candidates = sorted({
+        definition["path"]
+        for definition in inventory["stepDefinitions"]
+        if definition["path"] in complete_sources
+    })
+    page_file_candidates = sorted(linked_page_paths & complete_sources)
+    existing_page_file_candidates = sorted({
+        record["path"]
+        for record in inventory["classes"]
+        if record["path"].startswith("src/pages/")
+        and record["path"] in complete_sources
+    })
+    if blueprint_only:
+        return json.dumps({
+            "analysis": blueprint.analysis,
+            "question": None,
+            "artifacts": [{
+                "path": expected_feature_path,
+                "purpose": "Validated Gherkin feature blueprint",
+                "operation": "replace" if existing_feature is not None else "create",
+                "evidencePaths": sorted(evidence_paths),
+                "criteriaCovered": blueprint.criteria_covered,
+                "content": feature_content,
+                "diff": _diff(
+                    expected_feature_path,
+                    existing_feature or "",
+                    feature_content,
+                ),
+            }],
+            "implementationPlan": {
+                "reusableSteps": reusable_steps,
+                "missingSteps": missing_steps,
+                "artifactBlueprints": [
+                    item.model_dump() for item in artifact_blueprints
+                ],
+                "existingStepFileCandidates": step_file_candidates,
+                "linkedPageObjectCandidates": page_file_candidates,
+                "existingPageObjectCandidates": existing_page_file_candidates,
+                "note": (
+                    "Only unmatched steps will be implemented after approval. Existing code "
+                    "files are eligible for updates only when their complete source is retrieved."
+                ),
+            },
+            "approvedBlueprint": {
+                "blueprint": blueprint.model_dump(),
+                "modelProfile": blueprint_profile,
+                "model": blueprint_model,
+            },
+            "framework": metadata["frameworkType"],
+            "modelProfile": blueprint_profile,
+            "model": blueprint_model,
+            "frameworkAnalysis": _framework_analysis_payload(metadata, inventory),
+        })
+
     code_artifacts: list[ProposedArtifact] = []
     implementation_analysis = "All feature steps match existing framework definitions."
-    implementation_profile = blueprint_completion.profile
-    implementation_model = blueprint_completion.model
+    implementation_profile = blueprint_profile
+    implementation_model = blueprint_model
     implementation_source_paths = blueprint_source_paths
+    implementation_complete_source_paths: set[str] = set()
     if missing_steps:
         reusable_definition_locations = {
             f'{item["path"]}:{item["line"]}'
@@ -653,11 +1217,31 @@ async def _propose_cucumber_artifacts(
                 "existing TypeScript, Playwright, and Cucumber framework. Reuse all provided "
                 "existing step definitions and page-object methods; do not generate replacements "
                 "or duplicate definitions. Add only missing Cucumber step definitions and page "
-                "object code required to implement them. Preserve every existing declaration and "
-                "unrelated behavior. Use only existing destination directories and exact retrieved "
-                "source paths as evidence. Never alter configuration, dependencies, credentials, "
-                "reports, or generated output. Ask a concise question only if essential product "
-                "behavior remains unknown; then return no artifacts. Return JSON only."
+                "object code required to implement them. Prefer adding to a suitable existing "
+                "step-definition or page-object file when its complete source was retrieved; "
+                "create a new file only when no suitable existing file is available. Preserve "
+                "every existing declaration and "
+                "unrelated behavior. Treat [framework_excerpt] and [shared_feature_steps] as "
+                "read-only evidence. Only a complete source supplied under [framework_file] may "
+                "be an existing-file destination. Reuse shared entry-point methods and create a "
+                "new story-specific page object rather than replacing or extending a shared "
+                "page object from a partial excerpt. Use only existing destination directories "
+                "and exact retrieved source paths as evidence. Never update an existing source "
+                "file unless its complete content was supplied. If a required existing source "
+                "was not retrieved in full, add the missing implementation in a new step or page "
+                "file under an existing src/steps or src/pages directory. Never alter "
+                "configuration, dependencies, credentials, "
+                "reports, or generated output. Never emit TODO or replace/update comments asking "
+                "for an actual selector or locator. Derive UI locators and readiness assertions "
+                "from retrieved framework source or supplied DOM/accessibility evidence when "
+                "available. Matched user-provided application requirements are valid requested "
+                "behavior: for clearly named controls or visible success signals, use the exact "
+                "supplied label and matching framework locator patterns to propose a semantic "
+                "role/name candidate, and mark its DOM mapping unverified in analysis when it "
+                "is not directly evidenced. Do not invent CSS selectors, asset filenames, or "
+                "alt text, and do not claim an unverified mapping is confirmed. Ask a concise "
+                "question with an empty artifacts array only when required behavior or a named "
+                "signal is absent, or no safe candidate can be proposed. Return JSON only."
             )
         implementation_max_tokens = 1400
         retrieved_source_paths = {
@@ -666,7 +1250,12 @@ async def _propose_cucumber_artifacts(
         }
         implementation_source_candidates = list(dict.fromkeys(
             path
-            for path in [item["path"] for item in reusable_steps] + blueprint_source_paths
+            for path in (
+                [item["path"] for item in reusable_steps]
+                + sorted(similar_features)
+                + sorted(linked_page_paths)
+                + blueprint_source_paths
+            )
             if path.replace("\\", "/") in retrieved_source_paths
         ))
         implementation_metadata = _compact_framework_metadata(
@@ -674,7 +1263,12 @@ async def _propose_cucumber_artifacts(
             inventory,
             allowed_directories,
         )
-        implementation_prompt, implementation_source_paths, implementation_response_format = (
+        (
+            implementation_prompt,
+            implementation_source_paths,
+            implementation_response_format,
+            implementation_complete_source_paths,
+        ) = (
             _bounded_framework_prompt(
                 prompt_parts=[
                 "Jira story:",
@@ -696,6 +1290,13 @@ async def _propose_cucumber_artifacts(
                 ], ensure_ascii=False, separators=(",", ":")),
                 "Only these unmatched step texts require implementation:",
                 json.dumps(missing_steps, ensure_ascii=False, separators=(",", ":")),
+                "Approved implementation blueprints. Return exactly one artifact for each "
+                "planned target and do not add unplanned files:",
+                json.dumps(
+                    [item.model_dump() for item in artifact_blueprints],
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ),
                 "Acceptance-criterion IDs:",
                 json.dumps(criteria_catalog, ensure_ascii=False, separators=(",", ":")),
                 "Framework guidance:",
@@ -704,17 +1305,33 @@ async def _propose_cucumber_artifacts(
                 "__OASIS_RETRIEVED_SOURCE_PATHS__",
                 "Existing artifact destination directories (folders only; not citeable):",
                 json.dumps(sorted(allowed_directories), ensure_ascii=False, separators=(",", ":")),
-                "Retrieved framework evidence excerpts. Excerpts may be abbreviated to fit the "
-                "model context budget; cite only paths permitted by the response schema and "
-                "retrieved-source allowlist:",
+                "Retrieved framework evidence excerpts. [framework_excerpt] and "
+                "[shared_feature_steps] are read-only; only complete [framework_file] content "
+                "may be edited. Excerpts may be abbreviated to fit the model context budget; "
+                "cite only paths permitted by the response schema and retrieved-source allowlist:",
                 "__OASIS_RETRIEVED_FRAMEWORK_CONTEXT__",
                 "Compact framework conventions and relevant declarations (metadata summary, not "
                 "additional evidence paths):",
                 json.dumps(implementation_metadata, ensure_ascii=False, separators=(",", ":")),
                 "Return every required field matching the structured response schema. The schema constrains "
                 "evidence_paths and criteria_covered to values from this request. Only .ts files "
-                "under an existing src/steps or src/pages directory are allowed. A question "
-                "must be accompanied by an empty artifacts array.",
+                "under an existing src/steps or src/pages directory are allowed. Do not select "
+                "a destination outside the approved implementation blueprints. Return exactly "
+                "one artifact at each approved target path and preserve its planned operation. Do "
+                "not add source files, page methods, or step definitions that were not reviewed. "
+                "Do not select "
+                "an existing source file as an artifact destination unless that exact file is in "
+                "the retrieved-source allowlist above and its source content was supplied. When "
+                "an existing shared page object is represented only by an excerpt, reuse its "
+                "existing methods and put new story-specific behavior in a new page object and "
+                "step file. Never emit selector-placeholder comments or invent CSS selectors, "
+                "asset filenames, or alt text. For clearly named controls or success signals in "
+                "matched user-provided requirements, use the exact label and retrieved framework "
+                "locator patterns to propose a semantic role/name candidate; mark the DOM mapping "
+                "unverified in analysis if it is not directly evidenced. Ask a question with an "
+                "empty artifacts array only when required behavior or a named signal is absent, "
+                "or no safe candidate can be proposed. A question must be accompanied by an "
+                "empty artifacts array.",
                 (
                     "Previous quality-gate feedback; fix these issues and preserve unrelated "
                     "behavior:\n" + repair_feedback
@@ -753,17 +1370,82 @@ async def _propose_cucumber_artifacts(
                 raise ValueError(
                     "The implementation phase returned both a question and artifact changes."
                 )
-            return json.dumps({
-                "analysis": f"{blueprint.analysis}\n{implementation.analysis}",
-                "question": implementation.question,
-                "artifacts": [],
-                "framework": metadata["frameworkType"],
-                "modelProfile": implementation_profile,
-                "model": implementation_model,
-                "frameworkAnalysis": _framework_analysis_payload(metadata, inventory),
-            })
+            if (
+                _is_locator_evidence_question(implementation.question)
+                and _has_named_user_interface_requirements(application_context)
+            ):
+                correction = (
+                    "\n\nTargeted correction: the matched user-provided application context "
+                    "already supplies navigation steps and an exact visible page title. Do not "
+                    "ask the user to repeat those requirements. Use the exact supplied labels "
+                    "and retrieved framework locator patterns to propose semantic role/name "
+                    "candidates; mark any unverified DOM mapping in analysis. Do not invent CSS "
+                    "selectors, asset filenames, or alt text. Return the complete JSON response "
+                    "again, with planned artifacts when a candidate can be proposed."
+                )
+                prompt_budget = model_router.prompt_character_budget(
+                    "code_generation",
+                    profile_name=model_profile,
+                    max_tokens=implementation_max_tokens,
+                )
+                corrected_prompt = implementation_prompt + correction
+                if (
+                    len(implementation_system_prompt) + len(corrected_prompt)
+                    <= prompt_budget
+                ):
+                    corrected_completion = await model_router.complete(
+                        "code_generation",
+                        system_prompt=implementation_system_prompt,
+                        user_prompt=corrected_prompt,
+                        profile_name=model_profile,
+                        allow_cloud_sharing=allow_cloud_sharing,
+                        response_format=implementation_response_format,
+                        max_tokens=implementation_max_tokens,
+                    )
+                    if corrected_completion is None:
+                        raise ValueError(
+                            "The configured code_generation model did not return a "
+                            "corrected implementation response."
+                        )
+                    implementation_completion = corrected_completion
+                    implementation_profile = corrected_completion.profile
+                    implementation_model = corrected_completion.model
+                    _reject_truncated_completion(
+                        corrected_completion,
+                        "corrected implementation",
+                    )
+                    implementation = _parse_artifact_proposals(
+                        corrected_completion.content
+                    )
+                    if implementation.question and implementation.artifacts:
+                        raise ValueError(
+                            "The corrected implementation returned both a question and "
+                            "artifact changes."
+                        )
+            if implementation.question:
+                return json.dumps({
+                    "analysis": f"{blueprint.analysis}\n{implementation.analysis}",
+                    "question": implementation.question,
+                    "artifacts": [],
+                    "framework": metadata["frameworkType"],
+                    "modelProfile": implementation_profile,
+                    "model": implementation_model,
+                    "frameworkAnalysis": _framework_analysis_payload(metadata, inventory),
+                })
         if not implementation.artifacts:
             raise ValueError("The implementation phase omitted all unmatched step definitions.")
+        expected_paths = [item.path for item in artifact_blueprints]
+        proposed_paths = [
+            Path(item.path.replace("\\", "/")).as_posix()
+            for item in implementation.artifacts
+        ]
+        if (
+            len(proposed_paths) != len(set(proposed_paths))
+            or set(proposed_paths) != set(expected_paths)
+        ):
+            raise ValueError(
+                "Implementation artifacts must match the approved blueprint target paths exactly."
+            )
         implementation_analysis = implementation.analysis
         code_artifacts = implementation.artifacts
 
@@ -792,6 +1474,10 @@ async def _propose_cucumber_artifacts(
             Path(path.replace("\\", "/")).as_posix()
             for path in implementation_source_paths
         }
+        complete_implementation_sources = {
+            Path(path.replace("\\", "/")).as_posix()
+            for path in implementation_complete_source_paths
+        }
         unsupported = sorted(evidence - available_implementation_sources)
         if not evidence or unsupported:
             raise ValueError(
@@ -799,9 +1485,10 @@ async def _propose_cucumber_artifacts(
                 f"for this request: {', '.join(unsupported) or '(none)'}. "
                 "Cite only exact paths from the retrieved framework source paths."
             )
-        if target.exists() and relative_path not in available_implementation_sources:
+        if target.exists() and relative_path not in complete_implementation_sources:
             raise ValueError(
-                f"Existing source {relative_path} was not retrieved; refusing to update it."
+                f"Existing source {relative_path} was not retrieved in full; "
+                "refusing to update it."
             )
         existing_expressions = {
             definition["expression"]
@@ -821,15 +1508,44 @@ async def _propose_cucumber_artifacts(
         raise ValueError("Generated artifacts contain duplicate Cucumber step definitions.")
 
     combined_definitions = inventory["stepDefinitions"] + generated_definitions
-    validation = validate_gherkin_and_typescript(
-        framework_path=root,
-        feature_content=feature_content,
-        definitions=combined_definitions,
-        typescript_artifacts=[
-            {"path": artifact.path, "content": artifact.content}
-            for artifact in code_artifacts
-        ],
-    )
+    try:
+        validation = validate_gherkin_and_typescript(
+            framework_path=root,
+            feature_content=feature_content,
+            definitions=combined_definitions,
+            typescript_artifacts=[
+                {"path": artifact.path, "content": artifact.content}
+                for artifact in code_artifacts
+            ],
+        )
+    except UnresolvedSelectorPlaceholderError as error:
+        if (
+            repair_feedback
+            and "unresolved selector placeholder" in repair_feedback.casefold()
+        ):
+            planned_steps = "; ".join(missing_steps)
+            return json.dumps({
+                "analysis": (
+                    f"{blueprint.analysis}\n"
+                    "Implementation paused because the candidate still contains an "
+                    "unresolved selector placeholder."
+                ),
+                "question": (
+                    f"The candidate still contains an unresolved selector placeholder at "
+                    f"{error.path}:{error.line_number}. Retrieved framework evidence does "
+                    "not establish the locator for the affected UI step(s): "
+                    f"{planned_steps}. Add non-sensitive DOM/accessibility evidence (such "
+                    "as the observed role and accessible name or a relevant HTML/ARIA "
+                    "snippet) in Framework Guidance, then prepare context and review a "
+                    "fresh blueprint. No framework files were changed."
+                ),
+                "artifacts": [],
+                "framework": metadata["frameworkType"],
+                "modelProfile": implementation_profile,
+                "model": implementation_model,
+                "frameworkAnalysis": _framework_analysis_payload(metadata, inventory),
+            })
+        raise
     generated_definition_indices: set[int] = set()
     for step, matches in zip(validation["steps"], validation["stepMatches"]):
         if len(matches) != 1:
@@ -917,6 +1633,8 @@ async def propose_test_artifacts(
     model_profile: str | None = None,
     indexed_framework_fingerprint: str | None = None,
     repair_feedback: str | None = None,
+    blueprint_only: bool = False,
+    approved_blueprint: dict[str, Any] | None = None,
 ) -> str:
     """Propose framework-specific test artifacts without writing to the framework."""
     root = resolve_framework_directory(framework_path)
@@ -937,6 +1655,10 @@ async def propose_test_artifacts(
         indexed_framework_fingerprint,
     )
     artifact_type = metadata["frameworkType"]
+    if (blueprint_only or approved_blueprint is not None) and artifact_type != "playwright-cucumber":
+        raise ValueError(
+            "The reviewed blueprint workflow is currently supported only for Playwright/Cucumber frameworks."
+        )
     normalized_sources = {Path(path.replace("\\", "/")).as_posix() for path in source_paths}
     if not normalized_sources.issubset(set(inventory["files"])):
         raise ValueError(
@@ -947,6 +1669,33 @@ async def propose_test_artifacts(
         inventory,
         expected_paths=normalized_sources,
     )
+    if (
+        artifact_type == "playwright-cucumber"
+        and not blueprint_only
+        and approved_blueprint is None
+    ):
+        raise ValueError(
+            "A reviewed feature blueprint is required before generating Cucumber "
+            "implementation artifacts. Request blueprint_only first, then provide "
+            "the approved_blueprint."
+        )
+    if artifact_type == "playwright-cucumber" and not blueprint_only:
+        blueprint = approved_blueprint.get("blueprint")
+        approval_token = approved_blueprint.get("approvalToken")
+        if (
+            not isinstance(blueprint, dict)
+            or not isinstance(approval_token, str)
+            or not verify_blueprint_approval(
+                approval_token,
+                str(story.get("id", "")),
+                str(root),
+                blueprint,
+            )
+        ):
+            raise ValueError(
+                "The feature blueprint approval could not be verified. "
+                "Obtain user approval through the OASIS review workflow."
+            )
     raw_criteria = story.get("acceptanceCriteria", [])
     if not isinstance(raw_criteria, list):
         raw_criteria = []
@@ -995,6 +1744,8 @@ async def propose_test_artifacts(
             criteria_catalog=criteria_catalog,
             allowed_directories=allowed_directories,
             expected_feature_path=expected_feature_path,
+            blueprint_only=blueprint_only,
+            approved_blueprint=approved_blueprint,
         )
 
     generic_max_tokens = 1600
@@ -1003,7 +1754,12 @@ async def propose_test_artifacts(
         inventory,
         allowed_directories,
     )
-    generic_prompt, generic_source_paths, generic_response_format = (
+    (
+        generic_prompt,
+        generic_source_paths,
+        generic_response_format,
+        _,
+    ) = (
         _bounded_framework_prompt(
             prompt_parts=[
                 f"Detected framework type: {artifact_type}",
@@ -1196,6 +1952,12 @@ async def generate_test_artifact(
     )
     artifact_type = metadata["frameworkType"]
     validate_framework_context(framework_context, inventory)
+    if artifact_type == "playwright-cucumber":
+        raise ValueError(
+            "One-shot Cucumber generation is disabled. Use propose_test_artifacts "
+            "to create a feature blueprint, obtain user approval, and then generate "
+            "implementation artifacts."
+        )
     application_context = application_context_for_story(story)
     expected_path = default_artifact_path(root, story, application_context)
     relative_path = output_path or expected_path

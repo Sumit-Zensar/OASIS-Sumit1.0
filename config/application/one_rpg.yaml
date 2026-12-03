@@ -39,20 +39,20 @@ entities:
     name: One RPG Home page
     description: Starting page for all application-under-test navigation flows.
     home_page_validation:
-      status: screenshot_title_captured_dom_locator_pending
-      page_title_assertion:
-        assertion: exact_visible_text
-        target: visible_page_heading
-        expected_text: RPG Social
-        provenance: user-provided screenshot
-        dom_role: not_confirmed
-        browser_document_title: not_inspected
-      screenshot_context: >-
-        The supplied capture shows the RPG Social page at the OneRPG
-        SharePoint SitePages/RPG-Social.aspx route.
+      status: stable_framework_readiness_signal
       existing_framework_assertions: >-
         The existing site smoke flow checks the configured URL and that the page
         body is visible. OneRpgPage waits for DOMContentLoaded and a visible body.
+      navigation_readiness:
+        source_file: src/pages/OneRpgPage.ts
+        method: waitForMyApplicationsReady
+        observable: visible accessible link whose name starts with My Applications
+        timeout_ms: 120000
+        reused_by: OneRpgPage.openMyApplications
+      title_assertion: not_required
+      screenshot_context: >-
+        Screenshot-derived root-page titles are not confirmed DOM locators or
+        stable runtime readiness conditions.
   - id: app:tsc-portal
     type: application
     name: TSC Portal
@@ -145,26 +145,23 @@ entities:
     description: >-
       The indexed smoke scenario opens the application at BASE_URL, verifies the
       URL, and verifies the page body is visible. OneRpgPage waits for
-      DOMContentLoaded and a visible body. The supplied screenshot adds an
-      exact visible-title assertion for RPG Social.
+      DOMContentLoaded and a visible body. Navigation flows use the existing
+      My Applications link as their stable readiness signal.
     source_file: features/smoke.feature
     framework_start_state:
       source: src/pages/OneRpgPage.ts
       behavior: >-
         Navigate to BASE_URL with waitUntil=domcontentloaded, wait for
         DOMContentLoaded, and wait for the body to be visible.
-      limitation: >-
-        A dedicated One RPG home-ready indicator has not been established.
+      navigation_readiness:
+        source_file: src/pages/OneRpgPage.ts
+        method: waitForMyApplicationsReady
+        observable: visible accessible link whose name starts with My Applications
+        timeout_ms: 120000
     home_page_validation:
-      status: framework_assertion_plus_screenshot_title
+      status: framework_assertions_only
       existing_framework_assertions: Verify configured URL and page body visibility.
-      title_assertion:
-        target: visible_page_heading
-        page: page:one-rpg-home
-        expected_visible_text: RPG Social
-        match: exact
-        dom_role: not_confirmed
-      browser_document_title_status: not_inspected
+      title_assertion: not_required
     provenance: indexed_framework
   - id: flow:percipio-framework-home
     type: test_flow
@@ -179,10 +176,8 @@ entities:
       source: src/pages/OneRpgPage.ts
       behavior: >-
         Starts at BASE_URL; OneRpgPage waits for DOMContentLoaded and a visible
-        body, and the feature confirms the configured URL.
-      limitation: >-
-        The user-requested fully-loaded condition has no separate readiness
-        marker before opening My Applications.
+        body, and the feature confirms the configured URL. Opening
+        My Applications waits up to 120 seconds for its visible link.
     navigation_steps:
       - Open the application at BASE_URL.
       - Confirm the browser is on the configured application URL.
@@ -215,10 +210,8 @@ entities:
       source: src/pages/OneRpgPage.ts
       behavior: >-
         Starts at BASE_URL; OneRpgPage waits for DOMContentLoaded and a visible
-        body, and the feature confirms the configured URL.
-      limitation: >-
-        The user-requested fully-loaded condition has no separate readiness
-        marker before opening My Applications.
+        body, and the feature confirms the configured URL. Opening
+        My Applications waits up to 120 seconds for its visible link.
     navigation_steps:
       - Open the application at BASE_URL.
       - Confirm the browser is on the configured application URL.
@@ -243,23 +236,16 @@ entities:
     type: user_provided_navigation
     name: User-provided eForms navigation
     description: >-
-      Launch the One RPG application using BASE_URL and wait until the One RPG
-      page heading RPG Social is visible. Click the My Applications dropdown and select
-      eForms from its list. Wait for the eForms page to load. The eForms module
-      has no separate URL. The known user requirement is that the Zensar eForm
-      image is visible at the top; the test must fail if the page does not load
-      or the image is not visible. No additional user role or access prerequisite
-      is required. The supplied screenshot shows the title My Actions and the
-      Zensar eForms header logo. This is user-provided behavior, not evidence of
-      framework coverage.
+      Launch the One RPG application using BASE_URL, then click the My
+      Applications dropdown and select eForms from its list. Wait for the
+      eForms page to load. The eForms module has no separate URL. The known user
+      requirement is that the Zensar eForm image is visible at the top; the test
+      must fail if the page does not load or the image is not visible. No
+      additional user role or access prerequisite is required. The supplied
+      screenshot shows the title My Actions and the Zensar eForms header logo.
+      This is user-provided behavior, not evidence of framework coverage.
     preconditions:
       - Launch One RPG using the configured BASE_URL.
-      - Wait for the exact visible One RPG page title RPG Social before interacting.
-    start_page_title_assertion:
-      target: visible_page_heading
-      page: page:one-rpg-home
-      expected_visible_text: RPG Social
-      match: exact
     navigation_steps:
       - Click the My Applications dropdown.
       - Select eForms from the displayed list.
@@ -283,21 +269,14 @@ entities:
     type: user_provided_navigation
     name: User-provided TSC Portal navigation
     description: >-
-      Launch the One RPG application using BASE_URL, wait until the One RPG
-      Home page title RPG Social is visible, then select TSC Portal from the
-      displayed One RPG applications list. This user-provided route is not evidence of
-      framework coverage. The indexed automation conditionally opens All
-      Applications when the TSC Portal link is not visible; preserve this
-      discrepancy for review rather than assuming the routes are equivalent.
-      The screenshot shows the User Profile title after navigation.
+      Launch the One RPG application using BASE_URL, then select TSC Portal from
+      the displayed One RPG applications list. This user-provided route is not
+      evidence of framework coverage. The indexed automation conditionally
+      opens All Applications when the TSC Portal link is not visible; preserve
+      this discrepancy for review rather than assuming the routes are
+      equivalent. The screenshot shows the User Profile title after navigation.
     preconditions:
       - Launch One RPG using the configured BASE_URL.
-      - Wait for the exact visible One RPG page title RPG Social before interacting.
-    start_page_title_assertion:
-      target: visible_page_heading
-      page: page:one-rpg-home
-      expected_visible_text: RPG Social
-      match: exact
     navigation_steps:
       - Select TSC Portal from the displayed One RPG applications list.
       - Wait for the exact visible TSC Portal page title User Profile.
@@ -320,20 +299,14 @@ entities:
     type: user_provided_navigation
     name: User-provided Percipio Library navigation
     description: >-
-      Launch the One RPG application using BASE_URL and wait until its visible
-      page title RPG Social is present. Click the My Applications dropdown and select
-      Percipio. Wait until the Percipio Home heading is visible, then click
-      the Library tab or link. This user-provided requirement describes
-      requested navigation, not evidence of framework coverage. The screenshots
-      identify the visible titles What would you like to learn today? and Library.
+      Launch the One RPG application using BASE_URL, click the My Applications
+      dropdown, and select Percipio. Wait until the Percipio Home heading is
+      visible, then click the Library tab or link. This user-provided
+      requirement describes requested navigation, not evidence of framework
+      coverage. The screenshots identify the visible titles What would you like
+      to learn today? and Library.
     preconditions:
       - Launch One RPG using the configured BASE_URL.
-      - Wait for the exact visible One RPG page title RPG Social before interacting.
-    start_page_title_assertion:
-      target: visible_page_heading
-      page: page:one-rpg-home
-      expected_visible_text: RPG Social
-      match: exact
     navigation_steps:
       - Click the My Applications dropdown.
       - Select Percipio from the displayed list.
@@ -363,20 +336,13 @@ entities:
     type: user_provided_navigation
     name: User-provided Percipio navigation
     description: >-
-      Launch the One RPG application using BASE_URL and wait until its visible
-      page title RPG Social is present. Click the My Applications dropdown and select
-      Percipio from the displayed list. Wait until the visible Percipio Home
-      heading What would you like to learn today? appears. This
-      user-provided requirement describes requested navigation, not evidence
-      of framework coverage.
+      Launch the One RPG application using BASE_URL, click the My Applications
+      dropdown, and select Percipio from the displayed list. Wait until the
+      visible Percipio Home heading What would you like to learn today? appears.
+      This user-provided requirement describes requested navigation, not
+      evidence of framework coverage.
     preconditions:
       - Launch One RPG using the configured BASE_URL.
-      - Wait for the exact visible One RPG page title RPG Social before interacting.
-    start_page_title_assertion:
-      target: visible_page_heading
-      page: page:one-rpg-home
-      expected_visible_text: RPG Social
-      match: exact
     navigation_steps:
       - Click the My Applications dropdown.
       - Select Percipio from the displayed list.

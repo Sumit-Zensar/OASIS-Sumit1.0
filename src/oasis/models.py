@@ -273,8 +273,7 @@ class ModelRouter:
         )
         source_bearing = capability in {"code_generation", "code_update"}
         external_source_blocked = not local_model and (
-            capability == "code_update"
-            or (source_bearing and not allow_cloud_sharing)
+            source_bearing and not allow_cloud_sharing
         )
         context_overflow = bool(
             profile.context_window_tokens
@@ -317,11 +316,6 @@ class ModelRouter:
                 ),
             },
         )
-        if not local_model and capability == "code_update":
-            raise RuntimeError(
-                "External models are disabled for code update requests. "
-                "Select a local Ollama model."
-            )
         if not local_model and not allow_cloud_sharing:
             raise RuntimeError(
                 "External model requests are disabled. Select a local Ollama model."

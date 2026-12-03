@@ -67,6 +67,8 @@ class KnowledgeGraphTests(unittest.TestCase):
         self.assertIn("Zensar eForm image", requirement["description"])
         self.assertIn("No additional user role", requirement["description"])
         self.assertIn("test must fail", requirement["description"])
+        self.assertNotIn("RPG Social", str(requirement))
+        self.assertNotIn("start_page_title_assertion", requirement)
         self.assertIn("No alternate behavior is expected", requirement["failure_behavior"])
         self.assertEqual(
             "My Actions",
@@ -198,10 +200,10 @@ class KnowledgeGraphTests(unittest.TestCase):
                 any(match["source"] == "features/smoke.feature" for match in retrieved["matches"])
             )
             self.assertIn("My Applications", eforms_navigation["context"])
-            self.assertIn("RPG Social", eforms_navigation["context"])
+            self.assertIn("waitForMyApplicationsReady", eforms_navigation["context"])
+            self.assertNotIn("RPG Social", eforms_navigation["context"])
             self.assertIn("Click the My Applications dropdown", eforms_navigation["context"])
             self.assertIn("My Actions", eforms_navigation["context"])
-            self.assertIn("RPG Social", eforms_navigation["context"])
             self.assertIn("provenance: user-provided", eforms_navigation["context"])
             self.assertIn("What would you like to learn today?", percipio_library["context"])
             self.assertIn("newly added Library tab", percipio_library["context"])
@@ -211,7 +213,7 @@ class KnowledgeGraphTests(unittest.TestCase):
                 percipio_library["context"],
             )
             self.assertIn("user-provided requirement", percipio_library["context"].lower())
-            self.assertIn("RPG Social", tsc_navigation["context"])
+            self.assertNotIn("RPG Social", tsc_navigation["context"])
             self.assertIn("All Applications", tsc_navigation["context"])
             self.assertIn("User Profile", tsc_navigation["context"])
             self.assertEqual(1, len(list(metadata_directory.glob("*.json"))))
@@ -247,7 +249,10 @@ class KnowledgeGraphTests(unittest.TestCase):
             )
             (features / "tsc-portal.feature").write_text(
                 "Feature: TSC Portal launch\n"
-                "  Scenario: Open the TSC Portal\n",
+                "  Scenario: Open the TSC Portal\n"
+                "    Given I open the application\n"
+                "    When I open the My Applications dropdown\n"
+                "    Then I open TSC Portal from My Applications\n",
                 encoding="utf-8",
             )
             (pages / "OneRpgPage.ts").write_text(
@@ -319,7 +324,7 @@ class KnowledgeGraphTests(unittest.TestCase):
         self.assertNotIn("TSC Portal", retrieved["context"])
         sources = {match["source"] for match in retrieved["matches"]}
         self.assertNotIn("features/percipio.feature", sources)
-        self.assertNotIn("features/tsc-portal.feature", sources)
+        self.assertIn("features/tsc-portal.feature", sources)
         self.assertNotIn("src/pages/TscPortalPage.ts", sources)
         self.assertNotIn("README.md", sources)
         self.assertIn("src/steps/application.steps.ts", sources)
@@ -332,6 +337,7 @@ class KnowledgeGraphTests(unittest.TestCase):
             "I open TSC Portal from My Applications",
             retrieved["context"],
         )
+        self.assertIn("[shared_feature_steps:", retrieved["context"])
 
     def test_requires_existing_framework_directory_and_supported_sources(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:

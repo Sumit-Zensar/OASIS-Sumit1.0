@@ -13,7 +13,7 @@ from typing import Any
 
 import yaml
 
-from oasis.framework import resolve_framework_directory
+from oasis.framework import GHERKIN_STEP_PATTERN, resolve_framework_directory
 from oasis.stories import project_root
 
 SCHEMA_PATH = project_root() / "config" / "application" / "one_rpg.yaml"
@@ -1318,6 +1318,7 @@ def retrieve_framework_context(
     )
     if story_scope:
         story_scope["relevant_step_expressions"] = {}
+        story_scope["shared_feature_steps"] = {}
     schema_source = SCHEMA_PATH.relative_to(project_root()).as_posix()
 
     def is_in_story_scope(row: sqlite3.Row) -> bool:
@@ -1590,6 +1591,51 @@ def retrieve_framework_context(
                     row["id"],
                     {"retriever": "framework_call_graph", "score": 0.0},
                 )
+            step_definition_rows = connection.execute(
+                f"""
+                SELECT source_path, label FROM knowledge_nodes
+                WHERE source_key = ? AND kind = 'step_definition_inventory'
+                    AND source_path IN ({step_file_placeholders})
+                """,
+                (source_key, *step_file_paths),
+            ).fetchall()
+            relevant_definitions = {
+                (row["source_path"], row["label"])
+                for row in step_definition_rows
+                if row["label"] in relevant_step_expressions.get(
+                    row["source_path"], set()
+                )
+            }
+            if relevant_definitions:
+                feature_rows = connection.execute(
+                    f"""
+                    SELECT feature.source_path, definition.source_path AS step_path,
+                        definition.label AS expression
+                    FROM knowledge_edges edge
+                    JOIN knowledge_nodes feature
+                        ON feature.source_key = edge.source_key
+                        AND feature.id = edge.target_id
+                        AND feature.kind = 'feature_step'
+                    JOIN knowledge_nodes definition
+                        ON definition.source_key = edge.source_key
+                        AND definition.id = edge.source_id
+                        AND definition.kind = 'step_definition'
+                    WHERE edge.source_key = ? AND edge.relation = 'implements'
+                        AND definition.source_path IN ({step_file_placeholders})
+                    """,
+                    (source_key, *step_file_paths),
+                ).fetchall()
+                for row in feature_rows:
+                    definition = (row["step_path"], row["expression"])
+                    feature_path = row["source_path"] or ""
+                    if (
+                        definition in relevant_definitions
+                        and feature_path
+                        and feature_path not in story_scope["shared_feature_paths"]
+                    ):
+                        story_scope["shared_feature_steps"].setdefault(
+                            feature_path, set()
+                        ).add(row["expression"])
         direct_ids = [row["id"] for row in [*selected, *framework_from_notes]]
         if direct_ids:
             placeholders = ",".join("?" for _ in direct_ids)
@@ -1623,6 +1669,19 @@ def retrieve_framework_context(
                 selected.extend(
                     row for row in related if is_in_story_scope(row)
                 )
+        if story_scope and story_scope["shared_feature_steps"]:
+            feature_paths = sorted(story_scope["shared_feature_steps"])
+            feature_placeholders = ",".join("?" for _ in feature_paths)
+            shared_feature_files = connection.execute(
+                f"""
+                SELECT * FROM knowledge_nodes
+                WHERE source_key = ? AND kind = 'framework_file'
+                    AND source_path IN ({feature_placeholders})
+                """,
+                (source_key, *feature_paths),
+            ).fetchall()
+            # The renderer below exposes only matched shared step lines from these files.
+            selected.extend(shared_feature_files)
         if story_scope:
             relevant_step_expressions = story_scope["relevant_step_expressions"]
             selected = [
@@ -1653,7 +1712,26 @@ def retrieve_framework_context(
             continue
         seen_sources.add(identity)
         body = row["content"].strip()
+        context_kind = row["kind"]
         if (
+            story_scope
+            and row["kind"] == "framework_file"
+            and source in story_scope["shared_feature_steps"]
+        ):
+            expressions = story_scope["shared_feature_steps"][source]
+            body = "\n".join(
+                line.strip()
+                for line in row["content"].splitlines()
+                if (match := GHERKIN_STEP_PATTERN.match(line))
+                and match.group(1).strip() in expressions
+            )
+            if not body:
+                raise ValueError(
+                    f"Indexed shared feature steps could not be resolved in {source}; "
+                    "re-index the framework before generation."
+                )
+            context_kind = "shared_feature_steps"
+        elif (
             story_scope
             and row["kind"] == "framework_file"
             and source in story_scope["page_object_sources"]
@@ -1666,6 +1744,7 @@ def retrieve_framework_context(
                 story_scope["page_object_sources"][source],
                 story_scope["required_phrases"],
             )
+            context_kind = "framework_excerpt"
         elif (
             story_scope
             and row["kind"] == "framework_file"
@@ -1678,12 +1757,13 @@ def retrieve_framework_context(
                 source,
                 story_scope["relevant_step_expressions"][source],
             )
+            context_kind = "framework_excerpt"
         context_source = (
             "OASIS application requirements; not framework evidence"
             if source == schema_source
             else source
         )
-        section = f"[{row['kind']}: {row['label']} | source: {context_source}]\n{body}"
+        section = f"[{context_kind}: {row['label']} | source: {context_source}]\n{body}"
         if len(section) > remaining:
             if not sections and remaining > 200:
                 section = section[:remaining] + "\n[truncated]"
@@ -1694,7 +1774,7 @@ def retrieve_framework_context(
         retrieval = direct_retrieval.get(row["id"])
         if retrieval:
             match = {
-                "kind": row["kind"],
+                "kind": context_kind,
                 "label": row["label"],
                 "source": source,
                 **retrieval,
@@ -1703,7 +1783,7 @@ def retrieve_framework_context(
                 match["semanticDistance"] = semantic_distances[row["id"]]
         else:
             match = {
-                "kind": row["kind"],
+                "kind": context_kind,
                 "label": row["label"],
                 "source": source,
                 "retriever": (

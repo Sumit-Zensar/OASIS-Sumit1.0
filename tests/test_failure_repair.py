@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -52,6 +53,30 @@ class FailureRepairTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(report)
         self.assertFalse(report["passed"])
         self.assertEqual("oasis-reports/run-1.json", report["reportPath"])
+
+    def test_latest_legacy_run_discovers_reports_written_during_execution(self) -> None:
+        started = datetime.now(timezone.utc) - timedelta(seconds=3)
+        finished = datetime.now(timezone.utc)
+        latest = self.report.with_name("run-1.json")
+        latest.write_text(
+            json.dumps({
+                "passed": True,
+                "startedAt": started.isoformat(),
+                "finishedAt": finished.isoformat(),
+            }),
+            encoding="utf-8",
+        )
+        reports = self.root / "reports"
+        reports.mkdir()
+        html_report = reports / "cucumber-report.html"
+        html_report.write_text("<html>current</html>", encoding="utf-8")
+
+        report = latest_run_report(str(self.root))
+
+        self.assertEqual(
+            [{"path": "reports/cucumber-report.html", "format": "html"}],
+            report["frameworkReports"],
+        )
 
     def model_router(
         self,

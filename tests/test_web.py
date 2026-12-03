@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import tempfile
 import time
@@ -11,7 +12,13 @@ from unittest.mock import ANY, AsyncMock, patch
 
 from fastapi.testclient import TestClient
 
-from oasis.web import app, generation_contexts
+from oasis.web import (
+    GenerationProposalRequest,
+    _run_generation_job,
+    app,
+    generation_contexts,
+    generation_jobs,
+)
 
 
 class WebTests(unittest.TestCase):
@@ -23,6 +30,9 @@ class WebTests(unittest.TestCase):
             {
                 "OASIS_FEEDBACK_DB": str(
                     Path(feedback_directory.name) / "feedback.sqlite3"
+                ),
+                "OASIS_BLUEPRINT_APPROVAL_SECRET": (
+                    "test-web-blueprint-approval-secret-value-32-bytes"
                 ),
                 "OASIS_VECTOR_SEARCH": "disabled",
                 "OASIS_EMBEDDING_PROVIDER": "disabled",
@@ -41,6 +51,15 @@ class WebTests(unittest.TestCase):
         self.assertIn("FRAMEWORK GRAPH RAG", page.text)
         self.assertIn("QA FEEDBACK FLYWHEEL", page.text)
         self.assertIn("includeFrameworkContext", page.text)
+        self.assertIn('alt="OASIS - Quality, on autopilot"', page.text)
+        self.assertIn("OASIS - Ocean teal and amber", page.text)
+        self.assertIn('id="allowHostedUpdate"', page.text)
+        self.assertIn('id="failureModel"', page.text)
+        self.assertIn('id="allowHostedFailureInvestigation"', page.text)
+        self.assertIn('id="startInvestigation"', page.text)
+        self.assertIn('id="generationBlueprintDialog"', page.text)
+        self.assertIn('id="generationArtifactBlueprints"', page.text)
+        self.assertIn("Step-definition and page-object changes", page.text)
         self.assertIn('id="generationProgress"', page.text)
         self.assertIn('role="progressbar"', page.text)
         self.assertIn('class="generation-wheel"', page.text)
@@ -52,6 +71,10 @@ class WebTests(unittest.TestCase):
         self.assertIn("RPGAutomation requires Node.js 20+", page.text)
         self.assertIn("?v=", page.text)
         self.assertIn('id="executionReport"', page.text)
+        self.assertIn('id="refreshRunReport"', page.text)
+        self.assertIn('id="reportStartedAt"', page.text)
+        self.assertIn('id="frameworkReportFrame"', page.text)
+        self.assertIn('id="downloadFrameworkReport"', page.text)
         self.assertIn("EXECUTION REPORT", page.text)
         self.assertIn('id="investigateFailure"', page.text)
         self.assertIn("approve that specific file", page.text)
@@ -67,6 +90,47 @@ class WebTests(unittest.TestCase):
         self.assertIn("generationConsole", page.text)
         self.assertIn('id="themeSelect"', page.text)
         self.assertEqual({"status": "ok", "service": "OASIS"}, health.json())
+        logo = self.client.get("/static/oasis-logo.png")
+        self.assertEqual(200, logo.status_code)
+        self.assertEqual("image/png", logo.headers["content-type"].split(";")[0])
+
+    def test_clarification_job_status_is_not_rendered_as_complete(self) -> None:
+        job_id = "clarification-status-test"
+        generation_jobs[job_id] = {
+            "status": "running",
+            "progress": {
+                "percentage": 0,
+                "stage": "queued",
+                "message": "Generation job accepted.",
+            },
+            "events": [],
+        }
+        self.addCleanup(generation_jobs.pop, job_id, None)
+        result = {
+            "question": "Please provide the missing application detail.",
+            "artifacts": [],
+        }
+        with patch(
+            "oasis.web._build_generation_proposal_with_repairs",
+            new_callable=AsyncMock,
+            return_value=result,
+        ):
+            asyncio.run(_run_generation_job(
+                job_id,
+                GenerationProposalRequest(
+                    story_id="RPG-101",
+                    framework_path="C:\\framework",
+                ),
+                None,
+            ))
+
+        state = generation_jobs[job_id]
+        self.assertEqual("completed", state["status"])
+        self.assertEqual("awaiting-clarification", state["progress"]["stage"])
+        self.assertEqual(100, state["progress"]["percentage"])
+        script = self.client.get("/static/app.js")
+        self.assertEqual(200, script.status_code)
+        self.assertIn('"awaiting-clarification": "Needs clarification"', script.text)
 
     def test_models_route_exposes_enabled_copilot_default_and_capability_routes(self) -> None:
         response = self.client.get("/api/models")
@@ -285,7 +349,7 @@ class WebTests(unittest.TestCase):
     @patch("oasis.web._build_generation_proposal_with_repairs", new_callable=AsyncMock)
     @patch("oasis.web._start_generation_feedback_case")
     @patch("oasis.web._generation_profile")
-    def test_generation_route_does_not_require_ui_model_consent(
+    def test_generation_route_requires_an_approved_blueprint(
         self,
         generation_profile,
         start_case,
@@ -308,15 +372,41 @@ class WebTests(unittest.TestCase):
             },
         )
 
-        self.assertEqual(502, response.status_code)
-        self.assertIn("External models are disabled", response.json()["detail"])
-        build_proposal.assert_awaited_once()
+        self.assertEqual(409, response.status_code)
+        self.assertIn("Approve a feature blueprint", response.json()["detail"])
+        build_proposal.assert_not_awaited()
+        start_case.assert_not_called()
 
     def test_unexpected_generation_error_is_logged_and_feedback_is_failed(self) -> None:
         profile = SimpleNamespace(
             name="copilot-gpt-4.1",
             model="github_copilot/gpt-4.1",
         )
+        context_id = "unexpected-generation-error-context"
+        generation_contexts[context_id] = {
+            "context": {
+                "story_id": "ZS0001",
+                "framework_path": str(Path("C:\\framework").resolve()),
+            },
+            "created_at": datetime.now(timezone.utc),
+            "blueprint": {
+                "id": "approved-blueprint",
+                "payload": {
+                    "blueprint": {
+                        "analysis": "Approved feature blueprint.",
+                        "question": None,
+                        "feature_content": "Feature: Example",
+                        "evidence_paths": ["features/smoke.feature"],
+                        "criteria_covered": ["AC1"],
+                    },
+                    "modelProfile": "copilot-gpt-4.1",
+                    "model": "github_copilot/gpt-4.1",
+                },
+                "approved": True,
+                "consumed": False,
+            },
+        }
+        self.addCleanup(generation_contexts.pop, context_id, None)
         with (
             patch("oasis.web._generation_profile", return_value=profile),
             patch("oasis.web._start_generation_feedback_case") as start_case,
@@ -335,6 +425,8 @@ class WebTests(unittest.TestCase):
                     "framework_path": "C:\\framework",
                     "include_framework_context": True,
                     "allow_cloud_sharing": True,
+                    "context_id": context_id,
+                    "blueprint_id": "approved-blueprint",
                 },
             )
 
@@ -542,6 +634,22 @@ class WebTests(unittest.TestCase):
                 "created_at": datetime.now(timezone.utc),
                 "repair_attempts": 0,
                 "feedback_case_id": None,
+                "blueprint": {
+                    "id": "approved-blueprint",
+                    "payload": {
+                        "blueprint": {
+                            "analysis": "Approved feature blueprint.",
+                            "question": None,
+                            "feature_content": "Feature: Example",
+                            "evidence_paths": ["features/smoke.feature"],
+                            "criteria_covered": ["AC1"],
+                        },
+                        "modelProfile": "ollama-local",
+                        "model": "ollama/model",
+                    },
+                    "approved": True,
+                    "consumed": False,
+                },
             }
             self.addCleanup(generation_contexts.pop, context_id, None)
 
@@ -553,6 +661,7 @@ class WebTests(unittest.TestCase):
                     "include_framework_context": True,
                     "allow_cloud_sharing": True,
                     "context_id": context_id,
+                    "blueprint_id": "approved-blueprint",
                 },
             )
 
@@ -561,6 +670,11 @@ class WebTests(unittest.TestCase):
             prepared_context = propose_story_artifacts.await_args.kwargs[
                 "prepared_context"
             ]
+            approval_payload = propose_story_artifacts.await_args.kwargs[
+                "approved_blueprint"
+            ]
+            self.assertTrue(approval_payload["approvalToken"])
+            self.assertTrue(generation_contexts[context_id]["blueprint"]["consumed"])
             self.assertIn(
                 prior_example_content,
                 prepared_context["retrieved"]["context"],
@@ -638,7 +752,7 @@ class WebTests(unittest.TestCase):
 
     @patch("oasis.web.stage_generation")
     @patch("oasis.web.propose_story_artifacts", new_callable=AsyncMock)
-    def test_generation_job_streams_real_pipeline_stages(
+    def test_generation_job_previews_blueprint_before_code_generation(
         self,
         propose_story_artifacts: AsyncMock,
         stage_generation,
@@ -660,13 +774,43 @@ class WebTests(unittest.TestCase):
             return {
                 "analysis": "No changes justified.",
                 "question": None,
-                "artifacts": [],
+                "artifacts": [{
+                    "path": "features/rpg-101.feature",
+                    "operation": "create",
+                    "content": "Feature: Example\n",
+                    "diff": "+Feature: Example\n",
+                }],
+                "implementationPlan": {
+                    "reusableSteps": [],
+                    "missingSteps": ["I open the example"],
+                },
+                "approvedBlueprint": {
+                    "blueprint": {
+                        "analysis": "Blueprint approved by server after user review.",
+                        "question": None,
+                        "feature_content": "Feature: Example",
+                        "evidence_paths": ["features/smoke.feature"],
+                        "criteria_covered": ["AC1"],
+                    },
+                    "modelProfile": "ollama-local",
+                    "model": "ollama/model",
+                },
                 "sourcePaths": [],
                 "destinationPaths": [],
             }
 
         propose_story_artifacts.side_effect = emit_progress
         stage_generation.return_value = {"proposalId": "proposal", "artifacts": []}
+        context_id = "generation-blueprint-stage-test"
+        framework_path = str(Path("C:\\framework").resolve())
+        generation_contexts[context_id] = {
+            "context": {
+                "story_id": "RPG-101",
+                "framework_path": framework_path,
+            },
+            "created_at": datetime.now(timezone.utc),
+        }
+        self.addCleanup(generation_contexts.pop, context_id, None)
         with patch.object(
             model_router,
             "profiles_for",
@@ -676,7 +820,9 @@ class WebTests(unittest.TestCase):
                 "/api/generate/jobs",
                 json={
                     "story_id": "RPG-101",
-                    "framework_path": "C:\\framework",
+                    "framework_path": framework_path,
+                    "context_id": context_id,
+                    "phase": "blueprint",
                     "include_framework_context": True,
                 },
             )
@@ -699,7 +845,22 @@ class WebTests(unittest.TestCase):
         self.assertEqual(100, state["progress"]["percentage"])
         self.assertEqual("complete", state["progress"]["stage"])
         self.assertIn("result", state)
+        self.assertIn("blueprintId", state["result"])
         propose_story_artifacts.assert_awaited_once()
+        self.assertTrue(propose_story_artifacts.await_args.kwargs["blueprint_only"])
+        stage_generation.assert_not_called()
+        implementation = self.client.post(
+            "/api/generate/jobs",
+            json={
+                "story_id": "RPG-101",
+                "framework_path": framework_path,
+                "context_id": context_id,
+                "phase": "implementation",
+                "include_framework_context": True,
+            },
+        )
+        self.assertEqual(409, implementation.status_code)
+        self.assertIn("approve", implementation.json()["detail"].lower())
 
     @patch("oasis.web.propose_story_artifacts", new_callable=AsyncMock)
     def test_generation_job_surfaces_nested_tool_failure(
@@ -727,6 +888,42 @@ class WebTests(unittest.TestCase):
             raise failure
 
         propose_story_artifacts.side_effect = fail_during_model_proposal
+        context_id = "generation-implementation-stage-test"
+        framework_path = str(Path("C:\\framework").resolve())
+        generation_contexts[context_id] = {
+            "context": {
+                "story_id": "RPG-101",
+                "framework_path": framework_path,
+                "story": {
+                    "id": "RPG-101",
+                    "title": "Open character selection",
+                    "description": "Open the character selection screen.",
+                    "acceptanceCriteria": ["The character screen is visible."],
+                },
+                "metadata_summary": {"metadataFingerprint": "fingerprint"},
+                "retrieved": {"context": "Existing framework source.", "matches": []},
+                "source_paths": ["features/smoke.feature"],
+                "destination_paths": ["features"],
+            },
+            "created_at": datetime.now(timezone.utc),
+            "blueprint": {
+                "id": "approved-blueprint",
+                "payload": {
+                    "blueprint": {
+                        "analysis": "Approved feature blueprint.",
+                        "question": None,
+                        "feature_content": "Feature: Example",
+                        "evidence_paths": ["features/smoke.feature"],
+                        "criteria_covered": ["AC1"],
+                    },
+                    "modelProfile": "ollama-local",
+                    "model": "ollama/model",
+                },
+                "approved": False,
+                "consumed": False,
+            },
+        }
+        self.addCleanup(generation_contexts.pop, context_id, None)
         with patch.object(
             model_router,
             "profiles_for",
@@ -736,7 +933,9 @@ class WebTests(unittest.TestCase):
                 "/api/generate/jobs",
                 json={
                     "story_id": "RPG-101",
-                    "framework_path": "C:\\framework",
+                    "framework_path": framework_path,
+                    "context_id": context_id,
+                    "blueprint_id": "approved-blueprint",
                     "include_framework_context": True,
                 },
             )
@@ -806,7 +1005,7 @@ class WebTests(unittest.TestCase):
             with patch.object(
                 model_router,
                 "profiles_for",
-                return_value=[SimpleNamespace(name="update-model", model="ollama/model")],
+                return_value=[SimpleNamespace(name="update-model", model="openai/example")],
             ):
                 response = self.client.post(
                     "/api/update/proposals",
@@ -816,6 +1015,7 @@ class WebTests(unittest.TestCase):
                         "artifact_path": "features/existing.feature",
                         "model_profile": "update-model",
                         "include_framework_context": True,
+                        "allow_cloud_sharing": True,
                     },
                 )
 
@@ -834,6 +1034,7 @@ class WebTests(unittest.TestCase):
             self.assertEqual("approved", approved.json()["status"])
             self.assertEqual(updated, feature_path.read_text(encoding="utf-8"))
             run_story_workflow.assert_awaited_once()
+            self.assertTrue(run_story_workflow.await_args.kwargs["allow_cloud_sharing"])
 
     def test_update_proposal_requires_framework_context_consent(self) -> None:
         response = self.client.post(
@@ -1111,7 +1312,61 @@ class WebTests(unittest.TestCase):
 
         self.assertEqual(200, response.status_code)
         self.assertEqual("features/tsc-portal.feature", response.json()["report"]["featurePath"])
+        self.assertEqual("no-store", response.headers["cache-control"])
         latest_run_report.assert_called_once_with("C:\\RPGAutomation")
+
+    def test_framework_report_route_opens_and_downloads_latest_html_artifact(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory).resolve()
+            reports = root / "reports"
+            reports.mkdir()
+            html_report = reports / "cucumber-report.html"
+            html_report.write_text("<html><body>Run details</body></html>", encoding="utf-8")
+            latest = {
+                "frameworkReports": [
+                    {"path": "reports/cucumber-report.html", "format": "html"},
+                ],
+            }
+            with patch("oasis.web.latest_run_report", return_value=latest):
+                opened = self.client.get(
+                    "/api/run/report",
+                    params={
+                        "framework_path": str(root),
+                        "report_path": "reports/cucumber-report.html",
+                    },
+                )
+                downloaded = self.client.get(
+                    "/api/run/report",
+                    params={
+                        "framework_path": str(root),
+                        "report_path": "reports/cucumber-report.html",
+                        "download": "true",
+                    },
+                )
+
+        self.assertEqual(200, opened.status_code)
+        self.assertIn("Run details", opened.text)
+        self.assertIn("sandbox allow-scripts", opened.headers["content-security-policy"])
+        self.assertNotIn("attachment", opened.headers.get("content-disposition", ""))
+        self.assertEqual(200, downloaded.status_code)
+        self.assertIn("attachment", downloaded.headers["content-disposition"])
+
+    @patch("oasis.web.latest_run_report")
+    def test_framework_report_route_rejects_artifacts_not_in_latest_run(
+        self,
+        latest_run_report,
+    ) -> None:
+        latest_run_report.return_value = {"frameworkReports": []}
+
+        response = self.client.get(
+            "/api/run/report",
+            params={
+                "framework_path": "C:\\RPGAutomation",
+                "report_path": "reports/../../outside.html",
+            },
+        )
+
+        self.assertEqual(404, response.status_code)
 
     @patch("oasis.web.investigate_failure", new_callable=AsyncMock)
     def test_failure_investigation_route_forwards_report_and_context_consent(
@@ -1150,7 +1405,7 @@ class WebTests(unittest.TestCase):
         )
 
     @patch("oasis.web.investigate_failure", new_callable=AsyncMock)
-    def test_failure_investigation_no_longer_prompts_for_model_consent(
+    def test_failure_investigation_without_hosted_consent_is_blocked(
         self,
         investigate_failure: AsyncMock,
     ) -> None:
@@ -1174,6 +1429,49 @@ class WebTests(unittest.TestCase):
         self.assertEqual(502, response.status_code)
         self.assertIn("External models are disabled", response.json()["detail"])
         investigate_failure.assert_awaited_once()
+
+    @patch("oasis.web.investigate_failure", new_callable=AsyncMock)
+    def test_failure_investigation_forwards_explicit_hosted_consent(
+        self,
+        investigate_failure: AsyncMock,
+    ) -> None:
+        investigate_failure.return_value = {
+            "diagnosis": "The run failed on the selected page.",
+            "fixPlan": [],
+            "question": None,
+            "changes": [],
+        }
+        with patch(
+            "oasis.web.model_router.profiles_for",
+            return_value=[
+                SimpleNamespace(
+                    name="copilot-gpt-4.1",
+                    model="github_copilot/gpt-4.1",
+                )
+            ],
+        ):
+            response = self.client.post(
+                "/api/run/investigate",
+                json={
+                    "framework_path": "C:\\RPGAutomation",
+                    "report_path": "oasis-reports\\run.json",
+                    "model_profile": "copilot-gpt-4.1",
+                    "include_framework_context": True,
+                    "allow_cloud_sharing": True,
+                },
+            )
+
+        self.assertEqual(200, response.status_code)
+        investigate_failure.assert_awaited_once_with(
+            framework_path="C:\\RPGAutomation",
+            report_path="oasis-reports\\run.json",
+            feature_path=None,
+            model_profile="copilot-gpt-4.1",
+            include_framework_context=True,
+            allow_cloud_sharing=True,
+            user_context=None,
+            model_router=ANY,
+        )
 
     def test_failure_repair_approval_requires_a_file_id(self) -> None:
         response = self.client.post(

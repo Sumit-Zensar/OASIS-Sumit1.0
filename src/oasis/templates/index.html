@@ -3,9 +3,9 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="theme-color" content="#101a22">
+    <meta name="theme-color" content="#0b1a22">
     <title>OASIS | Test Automation Workspace</title>
-    <link rel="icon" type="image/svg+xml" href="{{ url_for('static', path='/oasis.svg') }}">
+    <link rel="icon" type="image/svg+xml" href="{{ url_for('static', path='/oasis.svg') }}?v={{ asset_version }}">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
@@ -16,8 +16,13 @@
     <div class="app-shell">
       <aside class="sidebar">
         <a class="brand" href="/" aria-label="OASIS home">
-          <span class="brand-symbol">O</span>
-          <span class="brand-copy"><strong>OASIS</strong><small>QA WORKSPACE</small></span>
+          <img
+            class="brand-logo"
+            src="{{ url_for('static', path='/oasis-logo.png') }}?v={{ asset_version }}"
+            alt="OASIS - Quality, on autopilot"
+            width="649"
+            height="220"
+          >
         </a>
 
         <div class="nav-caption">WORKSPACE</div>
@@ -139,7 +144,7 @@
               <p class="field-hint" id="frameworkPropertyNote"></p>
               <details><summary>Verified step-to-page-object calls</summary><ul id="frameworkCallHierarchy"></ul></details>
             </section>
-            <p class="field-hint">Generation uses retrieved framework evidence after you enable framework-context sharing. Source-bearing generation must use a local model. OASIS can make up to two self-correction attempts before presenting artifacts for individual approval.</p>
+            <p class="field-hint">Generation uses retrieved framework evidence after you enable framework-context sharing. Hosted generation requires selecting a hosted model and consenting in the generation review. OASIS can make up to two self-correction attempts before presenting artifacts for individual approval.</p>
             <div class="jira-generate-row">
               <button class="button button-primary" id="generateProposals" type="button" disabled><span>✦</span> Prepare context for generation</button>
               <span class="field-hint" id="generationStatus" role="status" aria-live="polite"></span>
@@ -241,7 +246,7 @@
                 <label>GENERATION MODEL<select class="model-select" id="generateModel"></select></label>
                 <label>UPDATE MODEL<select class="model-select" id="updateModel"></select></label>
               </div>
-              <p class="field-hint">Only the selected model receives each request. Selecting a hosted analysis or generation model sends that request to its provider after local redaction and value-free auditing. Updates and failure repair remain local-only; use Ollama whenever framework data must stay on this machine.</p>
+              <p class="field-hint">Only the selected model receives each request. Selecting a hosted analysis or generation model sends that request to its provider after local redaction and value-free auditing. Hosted updates and failure investigations require separate per-request consent. Failure investigation defaults to the configured code-update profile, currently GitHub Copilot GPT-4.1. Use Ollama whenever framework data must stay on this machine.</p>
             </section>
 
             <form id="actionForm" autocomplete="off">
@@ -262,7 +267,11 @@
         <section class="panel activity-panel" id="activity" data-view="run">
           <div class="panel-heading">
             <div><span class="panel-overline">03 — EXECUTE & OBSERVE</span><h3>Run activity</h3></div>
-            <span class="activity-state" id="activityState"><span class="health-dot"></span> WAITING</span>
+            <div class="activity-controls">
+              <button class="button button-secondary" id="refreshRunReport" type="button">Refresh latest</button>
+              <span class="run-report-sync-status" id="runReportRefreshStatus" role="status" aria-live="polite">Waiting for report status</span>
+              <span class="activity-state" id="activityState"><span class="health-dot"></span> WAITING</span>
+            </div>
           </div>
           <section class="run-workflow" id="runFramework" aria-labelledby="runFrameworkTitle">
             <div class="run-workflow-heading">
@@ -297,7 +306,7 @@
 
           <div class="activity-empty" id="activityEmpty">
             <div class="empty-glyph">⌁</div>
-            <div><strong>Your workspace is ready.</strong><p>Generated artifacts and test run reports will appear here.</p></div>
+            <div><strong>Your workspace is ready.</strong><p id="activityEmptyMessage" role="status" aria-live="polite">Generated artifacts and test run reports will appear here.</p></div>
           </div>
           <section class="execution-report" id="executionReport" aria-labelledby="executionReportTitle" hidden>
             <div class="execution-report-heading">
@@ -306,14 +315,29 @@
             </div>
             <dl class="report-summary">
               <div><dt>Feature</dt><dd id="reportFeature"></dd></div>
+              <div><dt>Started</dt><dd id="reportStartedAt"></dd></div>
               <div><dt>Duration</dt><dd id="reportDuration"></dd></div>
               <div><dt>Exit code</dt><dd id="reportExitCode"></dd></div>
-              <div><dt>Report file</dt><dd id="reportPath"></dd></div>
+              <div><dt>OASIS run record</dt><dd id="reportPath"></dd></div>
             </dl>
             <div class="execution-output">
-              <h5>Test output</h5>
+              <h5>Final test output</h5>
+              <p class="field-hint" id="reportOutputHint">Stdout and stderr are shown after the test process completes.</p>
               <pre id="reportOutput"></pre>
             </div>
+            <div class="framework-report-actions" id="frameworkReportActions" hidden>
+              <a class="button button-secondary" id="openFrameworkReport" target="_blank" rel="noopener noreferrer">Open HTML report</a>
+              <a class="button button-secondary" id="downloadFrameworkReport">Download HTML report</a>
+            </div>
+            <details class="framework-report-preview" id="frameworkReportPreview" hidden>
+              <summary>Preview HTML report here</summary>
+              <iframe
+                id="frameworkReportFrame"
+                title="Framework HTML execution report"
+                sandbox="allow-scripts"
+                referrerpolicy="no-referrer"
+              ></iframe>
+            </details>
             <details class="execution-details">
               <summary>Full execution details</summary>
               <pre id="reportDetailsOutput"></pre>
@@ -366,6 +390,10 @@
             <select class="text-input" id="updateStorySelect"><option value="">Load mocked stories…</option></select>
             <label class="field-label" for="updateFeatureSelect">EXISTING FEATURE FILE</label>
             <select class="text-input" id="updateFeatureSelect" disabled><option value="">Select a framework first…</option></select>
+            <label class="context-consent" for="allowHostedUpdate">
+              <input id="allowHostedUpdate" type="checkbox">
+              <span>For this update, allow the selected hosted model to process the Jira story and retrieved framework excerpts after local redaction.</span>
+            </label>
             <div class="story-teller-actions">
               <button class="button button-primary" id="updateArtifactButton" type="button" disabled>Prepare update preview</button>
               <span class="field-hint" id="updateArtifactStatus" role="status" aria-live="polite"></span>
@@ -381,7 +409,7 @@
             <div class="panel-heading"><div><span class="panel-overline">APPEARANCE</span><h3>Choose a workspace theme</h3></div></div>
             <label class="field-label" for="themeSelect">THEME</label>
             <select class="text-input" id="themeSelect">
-              <option value="oasis">Oasis green</option>
+              <option value="oasis">OASIS - Ocean teal and amber</option>
               <option value="indigo">Midnight indigo</option>
               <option value="ember">Ember dusk</option>
             </select>
@@ -422,12 +450,45 @@
           </section>
           <label class="context-consent" for="generationContextFrameworkSharing">
             <input id="generationContextFrameworkSharing" type="checkbox">
-            <span>Include retrieved framework excerpts in this model request</span>
+            <span>Include retrieved framework excerpts throughout this generation request</span>
           </label>
-          <p class="field-hint">The selected model receives the story and application context. This setting controls whether retrieved framework excerpts are included. Hosted-model requests are redacted and logged without prompt values; the pattern-based scan cannot guarantee detection of every confidential detail. OASIS evaluates the result before opening file review.</p>
+          <p class="field-hint">The selected model receives the story and application context. This setting controls whether retrieved framework excerpts are included. Hosted-model requests are redacted and logged without prompt values; the pattern-based scan cannot guarantee detection of every confidential detail. OASIS prepares a feature blueprint for your approval before generating implementation code.</p>
           <div class="framework-browser-footer">
             <button class="button button-primary" id="generateWithPreparedContext" type="button" disabled>Generate with this context</button>
             <button class="button button-secondary" id="cancelGenerationContext" type="button">Cancel</button>
+          </div>
+        </dialog>
+
+        <dialog class="artifact-review-dialog context-review-dialog" id="generationBlueprintDialog" aria-labelledby="generationBlueprintTitle">
+          <div class="repair-dialog-header">
+            <div>
+              <span class="panel-overline">FEATURE BLUEPRINT · APPROVAL BEFORE IMPLEMENTATION</span>
+              <h3 id="generationBlueprintTitle">Review feature blueprint</h3>
+            </div>
+            <button class="icon-button" id="closeGenerationBlueprint" type="button" aria-label="Close blueprint review">×</button>
+          </div>
+          <p class="repair-status" id="generationBlueprintStatus" role="status" aria-live="polite"></p>
+          <section class="context-review-section">
+            <h4 id="generationBlueprintTarget"></h4>
+            <p id="generationBlueprintAnalysis"></p>
+            <pre id="generationBlueprintDiff"></pre>
+          </section>
+          <section class="context-review-section">
+            <h4>Step reuse and implementation plan</h4>
+            <pre id="generationBlueprintPlan"></pre>
+          </section>
+          <section class="context-review-section">
+            <h4>Step-definition and page-object changes</h4>
+            <ul id="generationArtifactBlueprints" class="generation-artifact-blueprints"></ul>
+          </section>
+          <section class="context-review-section">
+            <h4>Feature blueprint</h4>
+            <pre id="generationBlueprintContent"></pre>
+          </section>
+          <p class="field-hint">No implementation code has been generated yet. Review every target path and planned change before approving; each resulting file will still need separate approval.</p>
+          <div class="framework-browser-footer">
+            <button class="button button-primary" id="approveGenerationBlueprint" type="button">Approve blueprint and generate code</button>
+            <button class="button button-secondary" id="rejectGenerationBlueprint" type="button">Reject blueprint</button>
           </div>
         </dialog>
 
@@ -441,7 +502,7 @@
           </div>
           <p class="field-hint" id="artifactReviewProgress" role="status" aria-live="polite"></p>
           <p class="field-hint" id="artifactReviewAnalysis"></p>
-          <p class="field-hint">No framework files are changed until you approve that specific file. Skipping or closing leaves unapproved files unchanged. Approving writes that file immediately.</p>
+          <p class="field-hint">No file is written until you approve that specific file. After each decision, OASIS pauses before presenting the next file. Skipping or closing leaves pending files unchanged.</p>
           <div class="artifact-review-list" id="artifactReviewList"></div>
           <p class="repair-status" id="artifactReviewStatus" role="status" aria-live="polite"></p>
           <div class="repair-dialog-actions">
@@ -457,7 +518,13 @@
             </div>
             <button class="icon-button" id="closeRepairDialog" type="button" aria-label="Close failure review">×</button>
           </div>
-          <p class="field-hint">The failure output is sent to the selected code-update model. Framework excerpts are included only when sharing is enabled; cloud models require sharing to be enabled.</p>
+          <label class="field-label" for="failureModel">CODE-UPDATE MODEL</label>
+          <select class="model-select" id="failureModel" aria-describedby="failureModelHint"></select>
+          <p class="field-hint" id="failureModelHint">Defaults to the configured primary code-update profile (currently GitHub Copilot GPT-4.1). The failure report and your response go to this model; retrieved framework excerpts are included only when framework-context sharing is enabled.</p>
+          <label class="context-consent" for="allowHostedFailureInvestigation">
+            <input id="allowHostedFailureInvestigation" type="checkbox">
+            <span>For this request, I consent to send the failure report, my response, and any included framework excerpts to the selected hosted model after local redaction. I understand this consent is required again for every follow-up request.</span>
+          </label>
           <p class="repair-diagnosis" id="repairDiagnosis" role="status" aria-live="polite"></p>
           <section id="repairPlanSection" hidden>
             <h4>Findings and fix plan</h4>
@@ -476,6 +543,7 @@
           </section>
           <p class="repair-status" id="repairStatus" role="status" aria-live="polite"></p>
           <div class="repair-dialog-actions">
+            <button class="button button-primary" id="startInvestigation" type="button">Start investigation</button>
             <button class="button button-secondary" id="rejectFix" type="button" hidden>Reject remaining files</button>
           </div>
         </dialog>

@@ -11,6 +11,8 @@
   const updateFeatureSelect = document.getElementById("updateFeatureSelect");
   const updateStorySelect = document.getElementById("updateStorySelect");
   const updateArtifactButton = document.getElementById("updateArtifactButton");
+  const allowHostedUpdate = document.getElementById("allowHostedUpdate");
+  const allowHostedFailureInvestigation = document.getElementById("allowHostedFailureInvestigation");
   const tagExpression = document.getElementById("tagExpression");
   const frameworkGuidance = document.getElementById("frameworkGuidance");
   const includeFrameworkContext = document.getElementById("includeFrameworkContext");
@@ -19,9 +21,12 @@
   const updateModel = document.getElementById("updateModel");
   const generateProposalsButton = document.getElementById("generateProposals");
   const generationContextDialog = document.getElementById("generationContextDialog");
+  const generationBlueprintDialog = document.getElementById("generationBlueprintDialog");
   const generationContextStatus = document.getElementById("generationContextStatus");
   const generationContextFrameworkSharing = document.getElementById("generationContextFrameworkSharing");
   const generateWithPreparedContextButton = document.getElementById("generateWithPreparedContext");
+  const approveGenerationBlueprintButton = document.getElementById("approveGenerationBlueprint");
+  const rejectGenerationBlueprintButton = document.getElementById("rejectGenerationBlueprint");
   const jiraStoryId = document.getElementById("jiraStoryId");
   const fetchAnalyzeJiraButton = document.getElementById("fetchAnalyzeJira");
   const jiraFetchStatus = document.getElementById("jiraFetchStatus");
@@ -38,19 +43,31 @@
   const argumentsInput = document.getElementById("arguments");
   const activityState = document.getElementById("activityState");
   const activityEmpty = document.getElementById("activityEmpty");
+  const activityEmptyMessage = document.getElementById("activityEmptyMessage");
   const executionReport = document.getElementById("executionReport");
   const reportOutcome = document.getElementById("reportOutcome");
   const reportFeature = document.getElementById("reportFeature");
+  const reportStartedAt = document.getElementById("reportStartedAt");
   const reportDuration = document.getElementById("reportDuration");
   const reportExitCode = document.getElementById("reportExitCode");
   const reportPath = document.getElementById("reportPath");
   const reportOutput = document.getElementById("reportOutput");
+  const reportOutputHint = document.getElementById("reportOutputHint");
   const reportDetailsOutput = document.getElementById("reportDetailsOutput");
+  const refreshRunReportButton = document.getElementById("refreshRunReport");
+  const runReportRefreshStatus = document.getElementById("runReportRefreshStatus");
+  const frameworkReportActions = document.getElementById("frameworkReportActions");
+  const openFrameworkReport = document.getElementById("openFrameworkReport");
+  const downloadFrameworkReport = document.getElementById("downloadFrameworkReport");
+  const frameworkReportPreview = document.getElementById("frameworkReportPreview");
+  const frameworkReportFrame = document.getElementById("frameworkReportFrame");
   const resultOutput = document.getElementById("resultOutput");
   const failureActions = document.getElementById("failureActions");
   const investigateFailureButton = document.getElementById("investigateFailure");
   const repairDialog = document.getElementById("repairDialog");
   const closeRepairDialogButton = document.getElementById("closeRepairDialog");
+  const failureModel = document.getElementById("failureModel");
+  const startInvestigationButton = document.getElementById("startInvestigation");
   const repairDiagnosis = document.getElementById("repairDiagnosis");
   const repairPlanSection = document.getElementById("repairPlanSection");
   const repairPlan = document.getElementById("repairPlan");
@@ -80,12 +97,19 @@
   let runCommandEdited = false;
   let lastRunReport = null;
   let lastRunFeature = "";
+  let lastRunFrameworkPath = "";
+  let latestRunRequestId = 0;
+  let runConsoleVisible = false;
+  let testRunInProgress = false;
   let repairResult = null;
   let repairConversation = "";
   let analyzedStoryId = null;
   let generationReview = null;
+  let generationReviewActionInProgress = false;
   let generationJobId = null;
   let preparedGenerationContext = null;
+  let pendingBlueprintContextId = null;
+  let pendingBlueprintId = null;
   let frameworkEvidenceComplete = false;
 
   const savedPath = localStorage.getItem("oasis.frameworkPath");
@@ -99,6 +123,11 @@
     updateGenerationContextAvailability();
   });
   frameworkPath.addEventListener("change", () => {
+    if (testRunInProgress) {
+      frameworkPath.value = lastRunFrameworkPath;
+      showToast("Wait for the current test run to finish before changing frameworks.");
+      return;
+    }
     localStorage.setItem("oasis.frameworkPath", frameworkPath.value.trim());
     analyzedStoryId = null;
     frameworkEvidenceComplete = false;
@@ -122,6 +151,15 @@
     toastTimer = setTimeout(() => toast.classList.remove("visible"), 4500);
   }
 
+  function setRunReportRefreshStatus(label) {
+    const time = new Date().toLocaleTimeString([], {
+      hour: "numeric",
+      minute: "2-digit",
+      second: "2-digit",
+    });
+    runReportRefreshStatus.textContent = `${label} ${time}`;
+  }
+
   function renderGenerationProgress(progress, status) {
     const rawPercentage = progress?.percentage;
     const percentage = Number.isFinite(rawPercentage)
@@ -139,6 +177,7 @@
       "feedback-memory": "Save local learning",
       "quality-gates": "Quality gates",
       "review-staging": "Stage for review",
+      "awaiting-clarification": "Needs clarification",
       complete: "Complete",
       failed: "Stopped",
     };
@@ -178,7 +217,13 @@
   }
 
   document.querySelectorAll("[data-view-target]").forEach((button) => {
-    button.addEventListener("click", () => activateView(button.dataset.viewTarget));
+    button.addEventListener("click", () => {
+      const view = button.dataset.viewTarget;
+      activateView(view);
+      if (view === "run" && frameworkPath.value.trim() && !testRunInProgress) {
+        void loadLatestRunReport(frameworkPath.value.trim());
+      }
+    });
   });
   const savedView = localStorage.getItem("oasis.activeView");
   activateView(["overview", "jira", "story-teller", "run", "settings"].includes(savedView)
@@ -219,11 +264,15 @@
     activityState.append(document.createTextNode(` ${label}`));
   }
 
-  function renderExecutionReport(report) {
+  function renderExecutionReport(report, showConsole = true) {
     const passed = report.passed;
     reportOutcome.textContent = passed ? "PASSED" : "FAILED";
     reportOutcome.className = `report-outcome ${passed ? "success" : "failure"}`;
     reportFeature.textContent = report.featurePath || lastRunFeature || "Full suite";
+    const startedAt = report.startedAt ? new Date(report.startedAt) : null;
+    reportStartedAt.textContent = startedAt && Number.isFinite(startedAt.valueOf())
+      ? startedAt.toLocaleString()
+      : "—";
     const duration = Number(report.durationSeconds);
     reportDuration.textContent = Number.isFinite(duration)
       ? duration >= 60
@@ -232,17 +281,69 @@
       : "—";
     reportExitCode.textContent = report.exitCode ?? "—";
     reportPath.textContent = report.reportPath || "—";
-    reportOutput.textContent = [
+    const output = [
       report.stdout?.trim(),
       report.stderr?.trim() ? `stderr:\n${report.stderr.trim()}` : "",
       report.feedback?.recorded
         ? `Learning feedback: ${report.feedback.labelStrength || report.feedback.attribution}.`
         : report.feedback?.warning,
     ].filter(Boolean).join("\n\n") || "No test output was recorded.";
+    reportOutput.textContent = showConsole ? output : "";
+    reportOutputHint.textContent = showConsole
+      ? "Stdout and stderr are shown after the test process completes."
+      : report.stdout?.trim() || report.stderr?.trim()
+        ? "Previous run console output is hidden. Select Refresh latest to load it."
+        : "No test output was recorded.";
     reportDetailsOutput.textContent = JSON.stringify(report, null, 2);
+    const htmlReport = Array.isArray(report.frameworkReports)
+      ? report.frameworkReports.find((item) => item?.format === "html" && typeof item.path === "string")
+      : null;
+    if (htmlReport && lastRunFrameworkPath) {
+      const base = `/api/run/report?framework_path=${encodeURIComponent(lastRunFrameworkPath)}&report_path=${encodeURIComponent(htmlReport.path)}`;
+      openFrameworkReport.href = base;
+      downloadFrameworkReport.href = `${base}&download=true`;
+      downloadFrameworkReport.download = htmlReport.path.split("/").pop() || "test-report.html";
+      frameworkReportActions.hidden = false;
+      frameworkReportPreview.hidden = false;
+      frameworkReportFrame.src = base;
+    } else {
+      openFrameworkReport.removeAttribute("href");
+      downloadFrameworkReport.removeAttribute("href");
+      downloadFrameworkReport.removeAttribute("download");
+      frameworkReportActions.hidden = true;
+      frameworkReportPreview.hidden = true;
+      frameworkReportPreview.open = false;
+      frameworkReportFrame.removeAttribute("src");
+    }
   }
 
-  function displayResult(result, state = "success", scrollToResult = true) {
+  function clearExecutionReport(message) {
+    lastRunReport = null;
+    activityEmptyMessage.textContent = message;
+    activityEmpty.hidden = false;
+    executionReport.hidden = true;
+    resultOutput.hidden = true;
+    resultOutput.textContent = "";
+    reportOutcome.textContent = "";
+    reportFeature.textContent = "";
+    reportStartedAt.textContent = "";
+    reportDuration.textContent = "";
+    reportExitCode.textContent = "";
+    reportPath.textContent = "";
+    reportOutput.textContent = "";
+    reportOutputHint.textContent = "Stdout and stderr are shown after the test process completes.";
+    reportDetailsOutput.textContent = "";
+    frameworkReportActions.hidden = true;
+    frameworkReportPreview.hidden = true;
+    frameworkReportPreview.open = false;
+    frameworkReportFrame.removeAttribute("src");
+    openFrameworkReport.removeAttribute("href");
+    downloadFrameworkReport.removeAttribute("href");
+    downloadFrameworkReport.removeAttribute("download");
+    failureActions.hidden = true;
+  }
+
+  function displayResult(result, state = "success", scrollToResult = true, showConsole = true) {
     activityEmpty.hidden = true;
     const hasExecutionReport = result && typeof result === "object"
       && typeof result.passed === "boolean"
@@ -250,7 +351,8 @@
     executionReport.hidden = !hasExecutionReport;
     resultOutput.hidden = hasExecutionReport;
     if (hasExecutionReport) {
-      renderExecutionReport(result);
+      renderExecutionReport(result, showConsole);
+      runConsoleVisible = showConsole;
     } else {
       resultOutput.textContent = typeof result === "string" ? result : JSON.stringify(result, null, 2);
     }
@@ -542,7 +644,19 @@
     return `Mandatory framework metadata: ${inventory.featureFileCount} feature files, ${inventory.testCaseCount} test cases, ${inventory.hookCount} hooks; ${inventory.metadataFile} (${inventory.metadataFingerprint.slice(0, 12)}).`;
   }
 
-  function renderGenerationReview(result) {
+  function appendGenerationReviewSummary(artifacts) {
+    if (!artifacts.length) return;
+    const summary = document.createElement("ul");
+    summary.className = "artifact-review-summary";
+    for (const artifact of artifacts) {
+      const item = document.createElement("li");
+      item.textContent = `${artifact.path}: ${artifact.status}`;
+      summary.append(item);
+    }
+    artifactReviewList.append(summary);
+  }
+
+  function renderGenerationReview(result, { pauseBeforeNext = false } = {}) {
     generationReview = result;
     const inventory = result.frameworkAnalysis;
     const quality = result.qualityReport;
@@ -563,11 +677,32 @@
     ].filter(Boolean).join("\n");
     artifactReviewList.replaceChildren();
     const pending = result.artifacts.filter((artifact) => artifact.status === "pending");
-    const currentArtifact = pending[0];
-    artifactReviewProgress.textContent = pending.length
-      ? `Reviewing file ${result.artifacts.length - pending.length + 1} of ${result.artifacts.length}. Each approval writes only this file.`
-      : `All ${result.artifacts.length} proposed files have been reviewed.`;
-    for (const artifact of currentArtifact ? [currentArtifact] : []) {
+    const reviewed = result.artifacts.filter((artifact) => artifact.status !== "pending");
+    const currentArtifact = pauseBeforeNext ? null : pending[0];
+    if (pending.length && pauseBeforeNext) {
+      artifactReviewProgress.textContent =
+        `${reviewed.length} of ${result.artifacts.length} files reviewed. The next file is still pending.`;
+      appendGenerationReviewSummary(reviewed);
+      const card = document.createElement("article");
+      card.className = "artifact-review-card";
+      const message = document.createElement("p");
+      message.textContent =
+        `${pending.length} file${pending.length === 1 ? "" : "s"} remain. Review the next file before deciding whether to write it.`;
+      const next = document.createElement("button");
+      next.className = "button button-primary";
+      next.type = "button";
+      next.textContent = "Review next file";
+      next.addEventListener("click", (event) => {
+        if (event.detail > 1) return;
+        renderGenerationReview(result);
+      });
+      card.append(message, next);
+      artifactReviewList.append(card);
+    } else if (currentArtifact) {
+      artifactReviewProgress.textContent =
+        `Reviewing file ${reviewed.length + 1} of ${result.artifacts.length}. Each approval writes only this file.`;
+      appendGenerationReviewSummary(reviewed);
+      const artifact = currentArtifact;
       const card = document.createElement("article");
       card.className = "artifact-review-card";
       const heading = document.createElement("div");
@@ -600,31 +735,59 @@
         approve.className = "button button-primary";
         approve.type = "button";
         approve.textContent = "Approve and write this file";
-        approve.addEventListener("click", () => reviewGenerationFile(artifact, "approve"));
+        approve.addEventListener("click", (event) => {
+          if (event.detail > 1) return;
+          reviewGenerationFile(artifact, "approve");
+        });
         const skip = document.createElement("button");
         skip.className = "button button-secondary";
         skip.type = "button";
         skip.textContent = "Skip this file";
-        skip.addEventListener("click", () => reviewGenerationFile(artifact, "skip"));
+        skip.addEventListener("click", (event) => {
+          if (event.detail > 1) return;
+          reviewGenerationFile(artifact, "skip");
+        });
         actions.append(approve, skip);
       }
       card.append(heading, purpose, evidence, criteria, diff, actions);
       artifactReviewList.append(card);
+    } else {
+        artifactReviewProgress.textContent =
+          `All ${result.artifacts.length} proposed files have been reviewed.`;
+        appendGenerationReviewSummary(result.artifacts);
     }
     artifactReviewStatus.textContent = pending.length
-      ? "No framework files have been changed. Approve or skip the displayed file to continue."
-      : "All files are reviewed. Approved files were written; skipped files were left unchanged.";
-    document.getElementById("cancelArtifactReview").disabled = pending.length === 0;
+        ? pauseBeforeNext
+          ? "The next file remains unchanged until you review and approve that specific file."
+          : reviewed.length
+            ? "Only individually approved files were written; the displayed file is still pending."
+            : "No framework files have been changed. Approve or skip the displayed file to continue."
+        : "Review complete. Approved files were written; skipped files were left unchanged.";
+    const cancelButton = document.getElementById("cancelArtifactReview");
+    cancelButton.textContent = pending.length ? "Discard pending files" : "Done";
+    cancelButton.disabled = generationReviewActionInProgress;
     if (!artifactReviewDialog.open) artifactReviewDialog.showModal();
   }
 
   async function reviewGenerationFile(artifact, decision) {
-    if (!generationReview?.proposalId || artifact.status !== "pending") return;
+    if (
+        !generationReview?.proposalId
+        || artifact.status !== "pending"
+        || generationReviewActionInProgress
+    ) return;
+    generationReviewActionInProgress = true;
+    for (const button of artifactReviewList.querySelectorAll("button")) {
+      button.disabled = true;
+    }
+    document.getElementById("cancelArtifactReview").disabled = true;
+    artifactReviewStatus.textContent = `Applying this file's ${decision} decision…`;
     const endpoint = decision === "approve"
       ? "/api/generate/approve-file"
       : "/api/generate/skip-file";
+    let result;
+    let requestError;
     try {
-      const result = await request(endpoint, {
+      result = await request(endpoint, {
         method: "POST",
         body: JSON.stringify({
           proposal_id: generationReview.proposalId,
@@ -632,23 +795,32 @@
         }),
       });
       artifact.status = result.status;
-      renderGenerationReview(generationReview);
-      const feedbackMessage = result.feedback?.recorded
-        ? " Feedback was recorded locally."
-        : result.feedback?.warning
-          ? ` ${result.feedback.warning}`
-          : "";
-      artifactReviewStatus.textContent = (result.remaining
-        ? `${result.path}: ${result.status}. ${result.remaining} file${result.remaining === 1 ? "" : "s"} still need review.`
-        : "All files reviewed. Approved files were written; skipped files were left unchanged.") + feedbackMessage;
-      generationStatus.textContent = artifactReviewStatus.textContent;
     } catch (error) {
-      artifactReviewStatus.textContent = error.message;
-      showToast(error.message);
+      requestError = error;
+    } finally {
+      generationReviewActionInProgress = false;
     }
+    if (requestError) {
+      renderGenerationReview(generationReview);
+      artifactReviewStatus.textContent = requestError.message;
+      showToast(requestError.message);
+      return;
+    }
+    renderGenerationReview(generationReview, { pauseBeforeNext: result.remaining > 0 });
+    const feedbackMessage = result.feedback?.recorded
+      ? " Feedback was recorded locally."
+      : result.feedback?.warning
+        ? ` ${result.feedback.warning}`
+        : "";
+    const reviewMessage = result.remaining
+      ? `${result.path}: ${result.status}. ${result.remaining} file${result.remaining === 1 ? "" : "s"} remain pending; each requires its own review.`
+      : "All files reviewed. Approved files were written; skipped files were left unchanged.";
+    artifactReviewStatus.textContent = `${reviewMessage}${feedbackMessage}`;
+    generationStatus.textContent = artifactReviewStatus.textContent;
   }
 
   async function closeGenerationReview() {
+    if (generationReviewActionInProgress) return;
     if (generationReview?.proposalId && generationReview.artifacts.some((item) => item.status === "pending")) {
       try {
         await request("/api/generate/cancel", {
@@ -752,7 +924,67 @@
     }
   }
 
-  async function startGenerationJob(contextId) {
+  function renderGenerationBlueprint(result, contextId) {
+    const artifact = result.artifacts?.[0];
+    if (!artifact || !result.blueprintId) {
+      throw new Error("The blueprint response omitted its target file or approval token.");
+    }
+    pendingBlueprintContextId = contextId;
+    pendingBlueprintId = result.blueprintId;
+    document.getElementById("generationBlueprintStatus").textContent =
+      "Review the feature path, create/update operation, and scenario changes before implementation code is generated.";
+    document.getElementById("generationBlueprintTarget").textContent =
+      `${artifact.path} — ${artifact.operation === "replace" ? "update existing file" : "create new file"}`;
+    document.getElementById("generationBlueprintAnalysis").textContent = result.analysis || "";
+    document.getElementById("generationBlueprintDiff").textContent = artifact.diff || "(No textual changes.)";
+    document.getElementById("generationBlueprintContent").textContent = artifact.content || "";
+    const plan = result.implementationPlan || {};
+    const artifactBlueprints = document.getElementById("generationArtifactBlueprints");
+    artifactBlueprints.replaceChildren();
+    const plannedArtifacts = plan.artifactBlueprints || [];
+    if (plannedArtifacts.length === 0) {
+      const empty = document.createElement("li");
+      empty.textContent = "No new step definitions or page-object changes are planned.";
+      artifactBlueprints.append(empty);
+    } else {
+      plannedArtifacts.forEach((blueprint) => {
+        const item = document.createElement("li");
+        const heading = document.createElement("strong");
+        heading.textContent =
+          `${blueprint.path} — ${blueprint.operation === "update" ? "update existing file" : "create new file"}`;
+        item.append(heading);
+
+        const purpose = document.createElement("p");
+        purpose.textContent = blueprint.purpose;
+        item.append(purpose);
+
+        const changes = [
+          ...(blueprint.planned_steps || []).map((step) => `Step: ${step}`),
+          ...(blueprint.planned_methods || []).map((method) => `Method: ${method}`),
+        ];
+        const changeSummary = document.createElement("p");
+        changeSummary.textContent = `Planned changes: ${changes.join("; ") || "None specified"}`;
+        item.append(changeSummary);
+
+        const evidence = document.createElement("p");
+        evidence.textContent = `Evidence: ${(blueprint.evidence_paths || []).join(", ") || "None"}`;
+        item.append(evidence);
+        artifactBlueprints.append(item);
+      });
+    }
+    document.getElementById("generationBlueprintPlan").textContent = JSON.stringify({
+      reusableSteps: plan.reusableSteps || [],
+      unmatchedStepsToImplement: plan.missingSteps || [],
+      plannedArtifactCount: plannedArtifacts.length,
+      existingStepFileCandidates: plan.existingStepFileCandidates || [],
+      linkedPageObjectCandidates: plan.linkedPageObjectCandidates || [],
+      existingPageObjectCandidates: plan.existingPageObjectCandidates || [],
+      note: plan.note || "",
+    }, null, 2);
+    generationBlueprintDialog.showModal();
+  }
+
+  async function startGenerationJob(contextId, blueprintId = null) {
     if (!preparedGenerationContext || preparedGenerationContext.contextId !== contextId) {
       generationStatus.textContent = "The prepared context is no longer available. Prepare it again.";
       return;
@@ -761,10 +993,18 @@
       generationContextStatus.textContent = "Enable framework-context sharing before sending source excerpts.";
       return;
     }
-    setBusy(generateProposalsButton, true, "Generating proposals…");
+    const phase = blueprintId ? "implementation" : "blueprint";
+    setBusy(
+      generateProposalsButton,
+      true,
+      phase === "blueprint" ? "Preparing blueprint…" : "Generating code…",
+    );
     if (generationContextDialog.open) generationContextDialog.close();
+    if (generationBlueprintDialog.open) generationBlueprintDialog.close();
     generationStatus.textContent =
-      "Generating and evaluating the proposal; OASIS may perform up to two self-correction attempts.";
+      phase === "blueprint"
+        ? "Preparing the feature blueprint. No implementation code is generated in this phase."
+        : "Generating and evaluating implementation proposals; OASIS may perform up to two self-correction attempts.";
     generationConsoleSection.hidden = false;
     generationConsole.textContent = "";
     let latestProgress = {
@@ -780,6 +1020,8 @@
           story_id: currentStory.id,
           framework_path: validateFramework(),
           context_id: contextId,
+          phase,
+          ...(blueprintId ? { blueprint_id: blueprintId } : {}),
           ...(generateModel.value ? { model_profile: generateModel.value } : {}),
           ...(frameworkGuidance.value.trim()
             ? { framework_guidance: frameworkGuidance.value.trim() }
@@ -820,6 +1062,16 @@
         ? `Framework scan: ${inventory.fileCount} files, ${inventory.classCount} classes, ${inventory.methodCount} methods, ${inventory.stepDefinitionCount} step definitions, ${inventory.featureCoverage.length} feature steps matched, ${inventory.callHierarchy.length} verified call links. `
         : "";
       const metadataSummary = generationMetadataSummary(inventory);
+      if (phase === "blueprint") {
+        if (result.question) {
+          generationStatus.textContent = `${inventorySummary}${metadataSummary} Blueprint paused for clarification: ${result.question}`;
+          return;
+        }
+        renderGenerationBlueprint(result, contextId);
+        generationStatus.textContent =
+          `${inventorySummary}${metadataSummary} Feature blueprint ready; implementation has not started.`;
+        return;
+      }
       if (result.question) {
         generationStatus.textContent = `${inventorySummary}${metadataSummary} Generation paused for clarification: ${result.question}`;
         return;
@@ -883,6 +1135,7 @@
       populateModelSelect(analysisModel, summary, "story_analysis");
       populateModelSelect(generateModel, summary, "code_generation");
       populateModelSelect(updateModel, summary, "code_update");
+      populateModelSelect(failureModel, summary, "code_update", "failure_investigation");
     } catch (error) {
       status.textContent = "ROUTING UNAVAILABLE";
       routeContainer.replaceChildren();
@@ -966,14 +1219,12 @@
   }
 
   async function loadFrameworkFeatures(path) {
-    lastRunReport = null;
+    latestRunRequestId += 1;
+    lastRunFrameworkPath = path;
     lastRunFeature = "";
     repairResult = null;
     repairConversation = "";
-    failureActions.hidden = true;
-    activityEmpty.hidden = false;
-    executionReport.hidden = true;
-    resultOutput.hidden = true;
+    clearExecutionReport("Loading the latest test run…");
     investigateFailureButton.textContent = "Investigate failure";
     setActivity("success", "READY");
     if (repairDialog.open) repairDialog.close();
@@ -1050,15 +1301,30 @@
     }
   }
 
-  async function loadLatestRunReport(path) {
+  async function loadLatestRunReport(path, showConsole = runConsoleVisible) {
+    const requestId = ++latestRunRequestId;
+    lastRunFrameworkPath = path;
     try {
       const { report } = await request(
         `/api/run/latest?framework_path=${encodeURIComponent(path)}`,
+        { cache: "no-store" },
       );
-      if (!report) return;
+      if (requestId !== latestRunRequestId) return;
+      setRunReportRefreshStatus("Checked");
+      if (!report) {
+        lastRunFeature = "";
+        repairResult = null;
+        repairConversation = "";
+        runConsoleVisible = false;
+        clearExecutionReport("No completed test runs are available for this framework.");
+        setActivity("success", "READY");
+        return;
+      }
       lastRunFeature = report.featurePath || featureSelect.value;
-      displayResult(report, report.passed ? "success" : "failure", false);
+      displayResult(report, report.passed ? "success" : "failure", false, showConsole);
     } catch (error) {
+      if (requestId !== latestRunRequestId) return;
+      runReportRefreshStatus.textContent = "Refresh failed";
       showToast(`Could not load the latest run report: ${error.message}`);
     }
   }
@@ -1150,9 +1416,10 @@
   analysisModel.addEventListener("change", () => {
     localStorage.setItem("oasis.model.story_analysis", analysisModel.value);
   });
-  function populateModelSelect(select, summary, capability) {
+  function populateModelSelect(select, summary, capability, preferenceKey = capability) {
     const available = summary.profiles.filter((profile) => profile.capabilities.includes(capability));
-    const saved = localStorage.getItem(`oasis.model.${capability}`);
+    const storageKey = `oasis.model.${preferenceKey}`;
+    const saved = localStorage.getItem(storageKey);
     select.replaceChildren();
     if (!available.length) {
       const option = document.createElement("option");
@@ -1175,7 +1442,7 @@
       || available.find((profile) => profile.default)
       || available[0];
     select.value = preferred.name;
-    localStorage.setItem(`oasis.model.${capability}`, preferred.name);
+    localStorage.setItem(storageKey, preferred.name);
   }
 
   function selectedModelIsExternal(select) {
@@ -1214,6 +1481,7 @@
       if (failedRun) showToast("The test command failed. Review its output and report below.");
     } catch (error) {
       displayResult({ error: error.message }, "failure");
+      if (button === runButton) runReportRefreshStatus.textContent = "Run failed";
       showToast(error.message);
     } finally {
       setBusy(button, false);
@@ -1266,6 +1534,7 @@
     }
     repairDiffSection.hidden = !result.changes?.length;
     continueRepairButton.hidden = !result.question;
+    startInvestigationButton.hidden = true;
     rejectFixButton.hidden = !result.proposalId;
     investigateFailureButton.textContent = result.proposalId
       ? "Review proposed fix"
@@ -1320,9 +1589,20 @@
   }
 
   async function submitFailureInvestigation(answer = "") {
-    const activeButton = answer ? continueRepairButton : investigateFailureButton;
+    const activeButton = answer ? continueRepairButton : startInvestigationButton;
     if (!lastRunReport?.reportPath) {
       showToast("Run a test and select a failed report before investigating.");
+      return;
+    }
+    if (!failureModel.value) {
+      repairStatus.textContent = "Configure a model with the code-update capability before investigating.";
+      return;
+    }
+    const hostedInvestigation = selectedModelIsExternal(failureModel);
+    if (hostedInvestigation && !allowHostedFailureInvestigation.checked) {
+      repairStatus.textContent =
+        "Check the per-request consent box before sending this investigation to the selected hosted model.";
+      allowHostedFailureInvestigation.focus();
       return;
     }
     setBusy(activeButton, true, answer ? "Continuing…" : "Investigating…");
@@ -1342,9 +1622,9 @@
           framework_path: validateFramework(),
           report_path: lastRunReport.reportPath,
           ...(lastRunFeature ? { feature_path: lastRunFeature } : {}),
-          ...(updateModel.value ? { model_profile: updateModel.value } : {}),
+          model_profile: failureModel.value,
           include_framework_context: includeFrameworkContext.checked,
-          allow_cloud_sharing: false,
+          allow_cloud_sharing: hostedInvestigation && allowHostedFailureInvestigation.checked,
           ...(nextConversation ? { user_context: nextConversation } : {}),
         }),
       });
@@ -1355,6 +1635,7 @@
       repairStatus.textContent = error.message;
       showToast(error.message);
     } finally {
+      allowHostedFailureInvestigation.checked = false;
       setBusy(activeButton, false);
     }
   }
@@ -1364,8 +1645,18 @@
     if (repairResult?.proposalId || repairResult?.question) return;
     repairConversation = "";
     repairResult = null;
-    submitFailureInvestigation();
+    repairDiagnosis.textContent = "";
+    repairPlan.replaceChildren();
+    repairPlanSection.hidden = true;
+    repairQuestionSection.hidden = true;
+    repairDiffs.replaceChildren();
+    repairDiffSection.hidden = true;
+    continueRepairButton.hidden = true;
+    rejectFixButton.hidden = true;
+    startInvestigationButton.hidden = false;
+    repairStatus.textContent = "Review the selected model and sharing choices, then start the investigation.";
   });
+  startInvestigationButton.addEventListener("click", () => submitFailureInvestigation());
   closeRepairDialogButton.addEventListener("click", () => repairDialog.close());
   continueRepairButton.addEventListener("click", () => {
     const answer = repairAnswer.value.trim();
@@ -1417,6 +1708,27 @@
       startGenerationJob(preparedGenerationContext.contextId);
     }
   });
+  approveGenerationBlueprintButton.addEventListener("click", () => {
+    if (pendingBlueprintContextId && pendingBlueprintId) {
+      startGenerationJob(pendingBlueprintContextId, pendingBlueprintId);
+    }
+  });
+  rejectGenerationBlueprintButton.addEventListener("click", () => {
+    pendingBlueprintContextId = null;
+    pendingBlueprintId = null;
+    generationBlueprintDialog.close();
+    generationStatus.textContent =
+      "Feature blueprint rejected. No implementation code was generated and no framework files were changed.";
+  });
+  document.getElementById("closeGenerationBlueprint").addEventListener("click", () => {
+    pendingBlueprintContextId = null;
+    pendingBlueprintId = null;
+    generationBlueprintDialog.close();
+  });
+  generationBlueprintDialog.addEventListener("close", () => {
+    pendingBlueprintContextId = null;
+    pendingBlueprintId = null;
+  });
   document.getElementById("closeGenerationContext").addEventListener("click", closeGenerationContext);
   document.getElementById("cancelGenerationContext").addEventListener("click", closeGenerationContext);
   generationContextDialog.addEventListener("cancel", (event) => {
@@ -1447,33 +1759,66 @@
   updateModel.addEventListener("change", () => {
     localStorage.setItem("oasis.model.code_update", updateModel.value);
   });
+  failureModel.addEventListener("change", () => {
+    localStorage.setItem("oasis.model.failure_investigation", failureModel.value);
+    allowHostedFailureInvestigation.checked = false;
+  });
 
-  runButton.addEventListener("click", () => {
+  runButton.addEventListener("click", async () => {
     lastRunFeature = featureSelect.value;
-    lastRunReport = null;
+    latestRunRequestId += 1;
+    lastRunFrameworkPath = frameworkPath.value.trim();
+    runConsoleVisible = false;
+    clearExecutionReport("Test run in progress. Final output will appear when the process completes.");
+    setActivity("running", "RUNNING");
+    runReportRefreshStatus.textContent = "Run in progress";
+    testRunInProgress = true;
+    refreshRunReportButton.disabled = true;
     repairResult = null;
     repairConversation = "";
-    failureActions.hidden = true;
+    allowHostedFailureInvestigation.checked = false;
     investigateFailureButton.textContent = "Investigate failure";
     if (repairDialog.open) repairDialog.close();
-    runAction(runButton, "Running…", async () => {
-      const command = executable.value.trim();
-      if (!command) {
-        executable.focus();
-        throw new Error("Enter the test runner executable.");
-      }
-      const args = argumentsInput.value.split(/\r?\n/).map((arg) => arg.trim()).filter(Boolean);
-      return request("/api/run", {
-        method: "POST",
-        body: JSON.stringify({
-          framework_path: validateFramework(),
-          executable: command,
-          args,
-          ...(featureSelect.value ? { feature_path: featureSelect.value } : {}),
-          ...(tagExpression.value.trim() ? { tags: tagExpression.value.trim() } : {}),
-        }),
+    try {
+      await runAction(runButton, "Running…", async () => {
+        const command = executable.value.trim();
+        if (!command) {
+          executable.focus();
+          throw new Error("Enter the test runner executable.");
+        }
+        const args = argumentsInput.value.split(/\r?\n/).map((arg) => arg.trim()).filter(Boolean);
+        const report = await request("/api/run", {
+          method: "POST",
+          body: JSON.stringify({
+            framework_path: validateFramework(),
+            executable: command,
+            args,
+            ...(featureSelect.value ? { feature_path: featureSelect.value } : {}),
+            ...(tagExpression.value.trim() ? { tags: tagExpression.value.trim() } : {}),
+          }),
+        });
+        setRunReportRefreshStatus("Updated");
+        return report;
       });
-    });
+    } finally {
+      testRunInProgress = false;
+      refreshRunReportButton.disabled = false;
+    }
+  });
+
+  refreshRunReportButton.addEventListener("click", async () => {
+    if (testRunInProgress) return;
+    const path = frameworkPath.value.trim();
+    if (!path) {
+      showToast("Select a framework before refreshing its latest run.");
+      return;
+    }
+    setBusy(refreshRunReportButton, true, "Refreshing…");
+    try {
+      await loadLatestRunReport(path, true);
+    } finally {
+      setBusy(refreshRunReportButton, false);
+    }
   });
 
   statusFilter.addEventListener("change", renderStories);
@@ -1542,6 +1887,12 @@
         "Enable framework-context sharing in Automation tools before preparing an update.";
       return;
     }
+    const hostedUpdate = selectedModelIsExternal(updateModel);
+    if (hostedUpdate && !allowHostedUpdate.checked) {
+      status.textContent =
+        "Confirm per-request consent before sending this update to the selected hosted model.";
+      return;
+    }
     setBusy(updateArtifactButton, true, "Preparing preview…");
     status.textContent = "Indexing the selected framework and preparing an update preview…";
     try {
@@ -1556,9 +1907,10 @@
             : {}),
           ...(updateModel.value ? { model_profile: updateModel.value } : {}),
           include_framework_context: includeFrameworkContext.checked,
-          allow_cloud_sharing: false,
+          allow_cloud_sharing: hostedUpdate && allowHostedUpdate.checked,
         }),
       });
+      allowHostedUpdate.checked = false;
       if (!result.artifacts?.length) {
         status.textContent = "No update preview was returned. No framework files were changed.";
         return;
@@ -1569,6 +1921,7 @@
         analysis: result.analysis || `Update MCP preview for ${result.artifactPath || updateFeatureSelect.value}.`,
       });
     } catch (error) {
+      allowHostedUpdate.checked = false;
       status.textContent = error.message;
       showToast(error.message);
     } finally {

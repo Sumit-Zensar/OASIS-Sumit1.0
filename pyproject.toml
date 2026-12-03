@@ -38,4 +38,10 @@ oasis-run-mcp = "oasis.mcps.run:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-oasis = ["static/*.css", "static/*.js", "static/*.svg", "templates/*.html"]
+oasis = [
+    "static/*.css",
+    "static/*.js",
+    "static/*.svg",
+    "static/*.png",
+    "templates/*.html",
+]

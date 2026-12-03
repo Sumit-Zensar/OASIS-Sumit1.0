@@ -14,7 +14,12 @@ from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 
-from oasis.framework import resolve_framework_directory, resolve_framework_file
+from oasis.framework import (
+    framework_report_artifacts,
+    framework_report_snapshot,
+    resolve_framework_directory,
+    resolve_framework_file,
+)
 
 mcp = FastMCP("oasis-run-mcp")
 OUTPUT_LIMIT = 1024 * 1024
@@ -137,7 +142,7 @@ async def run_test_framework(
     tags: str | None = None,
     timeout_seconds: int = 300,
 ) -> str:
-    """Run the framework or one validated feature and save a JSON report."""
+    """Run the framework or one validated feature and save its execution and report artifacts."""
     if not 1 <= timeout_seconds <= 900:
         raise ValueError("timeout_seconds must be between 1 and 900.")
     root = resolve_framework_directory(framework_path)
@@ -183,15 +188,19 @@ async def run_test_framework(
     ):
         environment = os.environ.copy()
         environment["HEADLESS"] = "false"
-    started_at = datetime.now(timezone.utc).isoformat()
+    previous_reports = framework_report_snapshot(root)
+    started_datetime = datetime.now(timezone.utc)
+    started_at = started_datetime.isoformat()
     started_clock = time.monotonic()
     exit_code, timed_out, stdout, stderr = await asyncio.to_thread(
         _run_command, command, root, timeout_seconds, environment
     )
+    finished_datetime = datetime.now(timezone.utc)
+    finished_at = finished_datetime.isoformat()
 
     report: dict[str, Any] = {
         "startedAt": started_at,
-        "finishedAt": datetime.now(timezone.utc).isoformat(),
+        "finishedAt": finished_at,
         "durationSeconds": round(time.monotonic() - started_clock, 3),
         "command": command,
         "featurePath": relative_feature,
@@ -202,6 +211,12 @@ async def run_test_framework(
         "passed": exit_code == 0 and not timed_out,
         "stdout": stdout,
         "stderr": stderr,
+        "frameworkReports": framework_report_artifacts(
+            root,
+            started_at,
+            finished_at,
+            previous=previous_reports,
+        ),
     }
     reports = root / "oasis-reports"
     reports.mkdir(parents=True, exist_ok=True)

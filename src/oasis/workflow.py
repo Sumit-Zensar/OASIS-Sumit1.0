@@ -11,11 +11,16 @@ from langgraph.graph import END, START, StateGraph
 
 from oasis.cli import call_mcp
 from oasis.knowledge import (
+    MAX_SOURCE_BYTES,
     application_context_for_story,
     index_framework,
     retrieve_framework_context,
 )
-from oasis.framework import resolve_framework_directory
+from oasis.framework import (
+    default_artifact_path,
+    resolve_framework_directory,
+    resolve_framework_file,
+)
 from oasis.framework_metadata import load_framework_metadata
 from oasis.framework_context import framework_context_for_sources
 
@@ -189,6 +194,8 @@ async def propose_story_artifacts(
     progress: Callable[[str, int, str], None] | None = None,
     prepared_context: dict[str, Any] | None = None,
     repair_feedback: str | None = None,
+    blueprint_only: bool = False,
+    approved_blueprint: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     context = prepared_context or await prepare_story_artifacts_context(
         story_id=story_id,
@@ -219,8 +226,11 @@ async def propose_story_artifacts(
         "destination_paths": destination_paths,
         "include_framework_context": include_framework_context,
         "allow_cloud_sharing": allow_cloud_sharing,
+        "blueprint_only": blueprint_only,
         "indexed_framework_fingerprint": metadata_summary["metadataFingerprint"],
     }
+    if approved_blueprint is not None:
+        arguments["approved_blueprint"] = approved_blueprint
     if framework_guidance:
         arguments["framework_guidance"] = framework_guidance
     if model_profile:
@@ -319,10 +329,48 @@ async def prepare_story_artifacts_context(
         in {".feature", ".ts", ".js", ".mjs", ".cjs", ".py"}
         and not Path(item["source"]).is_absolute()
     })
+    existing_feature_context = ""
+    if metadata_summary.get("frameworkType") == "playwright-cucumber":
+        feature_path = default_artifact_path(root, story, application_context)
+        feature_target = root / feature_path
+        cursor = root
+        for part in Path(feature_path).parts:
+            cursor = cursor / part
+            if cursor.is_symlink():
+                raise ValueError(
+                    f"The selected feature destination traverses a symbolic link: {feature_path}"
+                )
+        if feature_target.exists():
+            feature_target = resolve_framework_file(root, feature_path, must_exist=True)
+            if not feature_target.is_file():
+                raise ValueError(
+                    f"The selected feature destination is not a regular file: {feature_path}"
+                )
+            if feature_target.stat().st_size > MAX_SOURCE_BYTES:
+                raise ValueError(
+                    f"Existing feature exceeds the 256 KiB source limit: {feature_path}"
+                )
+            try:
+                existing_feature = feature_target.read_text(encoding="utf-8")
+            except UnicodeDecodeError as error:
+                raise ValueError(
+                    f"Existing feature is not UTF-8 text: {feature_path}"
+                ) from error
+            source_paths = [feature_path, *(
+                path for path in source_paths if path != feature_path
+            )]
+            existing_feature_context = (
+                f"[framework_file: Existing feature destination | source: {feature_path}]\n"
+                f"{existing_feature}"
+            )
     framework_context = _framework_context_for_sources(
         retrieved["context"],
         source_paths,
     )
+    if existing_feature_context:
+        framework_context = "\n\n".join(
+            item for item in (framework_context, existing_feature_context) if item
+        )
     if not source_paths or not framework_context:
         raise ValueError(
             "No relevant framework source was found for this story. OASIS will not invent "
